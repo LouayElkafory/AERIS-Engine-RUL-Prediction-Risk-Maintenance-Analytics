@@ -1,0 +1,10 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { FileBlob, PresentationFile } from '@oai/artifact-tool';
+const root='D:/Faculty/ai2/Project/1.3 full Project demo';
+const input=path.join(root,'.codex-aeris-guide-build','user_guide_draft.pptx');
+const p=await PresentationFile.importPptx(await FileBlob.load(input));
+console.log('slides',p.slides.items.length);
+const pdf=await p.export({slide:p.slides.items[0],format:'pdf'});
+await fs.writeFile(path.join(root,'tmp','pdfs','slide-01.pdf'),new Uint8Array(await pdf.arrayBuffer()));
+console.log('pdf exported');
