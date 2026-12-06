@@ -1,0 +1,461 @@
+from __future__ import annotations
+
+import math
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from backend.app.ml.pipeline import build_model_features, load_model_artifact, predict_rul
+from backend.app.schemas import CostScenarioRequest
+
+SUBSET = "FD001"
+PREDICTION_CAP = 125
+EARLY_PENALTY_SCALE = 13
+LATE_PENALTY_SCALE = 10
+RAW_COLUMNS = ["unit", "cycle", "op1", "op2", "op3"] + [f"s{i}" for i in range(1, 22)]
+LIMITATIONS = [
+    "FD001 is simulated benchmark data, not live aircraft telemetry.",
+    "One operating condition and one fault mode.",
+    "Only the 100-engine official test set is evaluated.",
+    "The model predicts RUL, not failure probability.",
+    "Predictions are capped at 125 cycles; early-life estimates are limited by the target cap.",
+    "No calibrated confidence intervals are available.",
+    "No validated maintenance safety threshold exists.",
+    "The model is a research prototype.",
+    "Cross-validation feature selection was not nested.",
+    "Results are not operational savings or certified maintenance recommendations.",
+]
+
+
+class DataUnavailableError(RuntimeError):
+    """Raised when generated project outputs required by the API are missing."""
+
+
+def project_root() -> Path:
+    configured = os.getenv("CMAPSS_PROJECT_ROOT")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return Path(__file__).resolve().parents[3]
+
+
+def artifact_path(root: Path) -> Path:
+    configured = os.getenv("CMAPSS_MODEL_PATH")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return root / "backend" / "artifacts" / "FD001_reg31_xgb.joblib"
+
+
+def _priority(prediction: float, critical: int, attention: int) -> str:
+    if prediction <= critical:
+        return "critical"
+    if prediction <= attention:
+        return "attention"
+    return "healthy"
+
+
+def _suggested_step(priority: str) -> str:
+    return {
+        "critical": "Review for maintenance planning",
+        "attention": "Consider increased monitoring",
+        "healthy": "Continue monitoring",
+    }[priority]
+
+
+def _score(actual: np.ndarray, predicted: np.ndarray) -> dict[str, float | int]:
+    difference = predicted - actual
+    if len(actual) == 0:
+        return {"n": 0, "mae": 0.0, "rmse": 0.0, "nasa": 0.0, "direction": "Unavailable"}
+    penalties = np.where(
+        difference < 0,
+        np.expm1(-difference / EARLY_PENALTY_SCALE),
+        np.expm1(difference / LATE_PENALTY_SCALE),
+    )
+    late = int((difference > 0).sum())
+    early = int((difference < 0).sum())
+    direction = "Mostly late" if late > early else "Mostly early" if early > late else "Balanced"
+    return {
+        "n": len(actual),
+        "mae": float(np.abs(difference).mean()),
+        "rmse": float(np.sqrt(np.square(difference).mean())),
+        "nasa": float(penalties.sum()),
+        "direction": direction,
+    }
+
+
+class CmapssService:
+    """Model-backed read-only services for the local FD001 benchmark."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        self.root = root or project_root()
+        self.model: Any | None = None
+        self.features: list[str] = []
+        self.params: dict[str, Any] = {}
+        self.model_version: str | None = None
+        self.model_family = "Unavailable"
+        self.prediction_cap = PREDICTION_CAP
+        self.raw_test: pd.DataFrame | None = None
+        self.feature_history: pd.DataFrame | None = None
+        self.prediction_history: dict[int, np.ndarray] = {}
+        self.test_engines: pd.DataFrame | None = None
+        self.official_rul: dict[int, int] = {}
+        self.kept_sensors: list[str] = []
+        self.validation_info = ""
+
+    @property
+    def ready(self) -> bool:
+        return self.model is not None and self.test_engines is not None
+
+    def initialize(self) -> None:
+        data = self.root / "data"
+        paths = {
+            "trained model artifact": artifact_path(self.root),
+            "raw test sensors": data / "test_FD001.txt",
+            "official test RUL": data / "RUL_FD001.txt",
+        }
+        missing = [label for label, path in paths.items() if not path.is_file()]
+        if missing:
+            raise DataUnavailableError(
+                "Required model/data files are missing ("
+                + ", ".join(missing)
+                + "). Run the RUL presentation notebook once to export the trained artifact."
+            )
+
+        try:
+            artifact = load_model_artifact(paths["trained model artifact"])
+        except Exception as error:
+            raise DataUnavailableError(f"Could not load trained model artifact: {error}") from error
+        self.model = artifact["model"]
+        self.features = list(artifact["feature_names"])
+        self.params = dict(artifact["model_parameters"])
+        self.model_version = artifact["model_version"]
+        self.model_family = artifact["model_family"]
+        self.prediction_cap = int(artifact["target_cap_cycles"])
+        if self.prediction_cap != PREDICTION_CAP:
+            raise DataUnavailableError(
+                f"The loaded model predicts with a {self.prediction_cap}-cycle cap; this API contract currently requires {PREDICTION_CAP}."
+            )
+        preprocess_config = artifact["preprocessing_config"]
+        self.kept_sensors = list(preprocess_config["kept_sensors"])
+        if not self.features or len(set(self.features)) != len(self.features):
+            raise DataUnavailableError("The model artifact has an empty or duplicate feature order.")
+
+        raw_test = pd.read_csv(paths["raw test sensors"], sep=r"\s+", header=None, names=RAW_COLUMNS)
+        if raw_test.isna().any().any() or raw_test.duplicated(["unit", "cycle"]).any():
+            raise DataUnavailableError("The raw FD001 test sensor file contains missing or duplicate observations.")
+        feature_history = build_model_features(raw_test, self.features, preprocess_config)
+
+        raw_rul = pd.read_csv(paths["official test RUL"], header=None).iloc[:, 0].to_numpy(dtype=int)
+        test_units = np.sort(raw_test["unit"].unique().astype(int))
+        if len(raw_rul) != len(test_units) or not np.array_equal(test_units, np.arange(1, len(test_units) + 1)):
+            raise DataUnavailableError("Official test RUL labels are not aligned with the sorted FD001 test engines.")
+
+        all_predictions = predict_rul(self.model, feature_history, self.features, self.prediction_cap)
+        feature_history = feature_history.copy()
+        feature_history["predicted_rul_cycles"] = all_predictions.astype(float)
+        latest = (
+            feature_history.sort_values(["unit", "cycle"])
+            .groupby("unit", sort=False)
+            .tail(1)
+            .sort_values("unit")
+            .reset_index(drop=True)
+        )
+        self.raw_test = raw_test.sort_values(["unit", "cycle"]).reset_index(drop=True)
+        self.feature_history = feature_history
+        self.prediction_history = {
+            int(unit): group["predicted_rul_cycles"].to_numpy(dtype=float)
+            for unit, group in feature_history.groupby("unit", sort=True)
+        }
+        self.test_engines = latest[["unit", "cycle", "predicted_rul_cycles"]].copy()
+        self.official_rul = {int(unit): int(rul) for unit, rul in zip(test_units, raw_rul, strict=True)}
+        self.validation_info = f"Loaded model artifact {self.model_version}; preprocessing metadata came from the notebook export."
+
+    def health(self, detail: str | None = None) -> dict[str, Any]:
+        engine_count = len(self.test_engines) if self.test_engines is not None else 0
+        return {
+            "status": "ready" if self.ready else "not_ready",
+            "dataset": "NASA C-MAPSS FD001",
+            "model": f"{self.model_family} · NASA C-MAPSS FD001 RUL regressor",
+            "model_version": self.model_version,
+            "model_ready": self.ready,
+            "engine_count": engine_count,
+            "feature_count": len(self.features),
+            "detail": detail,
+        }
+
+    def _require_ready(self) -> tuple[Any, pd.DataFrame, pd.DataFrame]:
+        if self.model is None or self.test_engines is None or self.raw_test is None or self.feature_history is None:
+            raise DataUnavailableError("The model service is not ready. Check /api/v1/health and run the notebook workflow if data is missing.")
+        return self.model, self.test_engines, self.raw_test
+
+    def _summary(self, row: pd.Series, critical: int, attention: int) -> dict[str, Any]:
+        prediction = float(row["predicted_rul_cycles"])
+        priority = _priority(prediction, critical, attention)
+        return {
+            "engine_id": f"ENG-{int(row['unit']):03d}",
+            "current_cycle": int(row["cycle"]),
+            "predicted_rul_cycles": prediction,
+            "priority": priority,
+            "suggested_next_step": _suggested_step(priority),
+            "prediction_status": "available",
+        }
+
+    def get_fleet(
+        self,
+        critical_max_cycles: int,
+        attention_max_cycles: int,
+        search: str,
+        priority: str | None,
+        page: int,
+        page_size: int,
+        sort: str,
+    ) -> dict[str, Any]:
+        _, engines, _ = self._require_ready()
+        if critical_max_cycles >= attention_max_cycles:
+            raise ValueError("attention_max_cycles must be greater than critical_max_cycles.")
+        frame = engines.copy()
+        frame["priority"] = frame["predicted_rul_cycles"].map(
+            lambda prediction: _priority(float(prediction), critical_max_cycles, attention_max_cycles)
+        )
+        counts = frame["priority"].value_counts().to_dict()
+        distribution = {
+            "critical": int(counts.get("critical", 0)),
+            "attention": int(counts.get("attention", 0)),
+            "healthy": int(counts.get("healthy", 0)),
+            "unavailable": 0,
+        }
+
+        if search.strip():
+            needle = search.strip().upper()
+            frame = frame[frame["unit"].map(lambda unit: f"ENG-{int(unit):03d}").str.contains(re.escape(needle), regex=True)]
+        if priority:
+            frame = frame[frame["priority"] == priority]
+        if sort == "current_cycle_asc":
+            frame = frame.sort_values(["cycle", "unit"])
+        elif sort == "engine_id_asc":
+            frame = frame.sort_values("unit")
+        else:
+            frame = frame.sort_values(["predicted_rul_cycles", "unit"])
+
+        matched = len(frame)
+        total_pages = max(1, math.ceil(matched / page_size))
+        start = (page - 1) * page_size
+        rows = [self._summary(row, critical_max_cycles, attention_max_cycles) for _, row in frame.iloc[start : start + page_size].iterrows()]
+        return {
+            "total_engines": len(engines),
+            "matched_engines": matched,
+            "predictions_available": len(engines),
+            "critical_max_cycles": critical_max_cycles,
+            "attention_max_cycles": attention_max_cycles,
+            "distribution": distribution,
+            "engines": rows,
+            "total_pages": total_pages,
+            "page": page,
+            "page_size": page_size,
+        }
+
+    def get_engine(
+        self,
+        engine_id: str,
+        mode: str,
+        critical_threshold: int = 15,
+        attention_threshold: int = 30,
+    ) -> dict[str, Any]:
+        _, engines, raw = self._require_ready()
+        normalized = engine_id.strip().upper()
+        match = re.fullmatch(r"ENG-(\d{1,3})", normalized)
+        if not match:
+            raise KeyError(f"Engine {engine_id} was not found. Use an ID such as ENG-001.")
+        unit = int(match.group(1))
+        engine = engines[engines["unit"] == unit]
+        if engine.empty:
+            raise KeyError(f"Engine {normalized} is not in the FD001 official test set.")
+        row = engine.iloc[0]
+        prediction = float(row["predicted_rul_cycles"])
+        priority = _priority(prediction, critical_threshold, attention_threshold)
+        sensor_rows = raw[raw["unit"] == unit]
+        history_rows = self.feature_history[self.feature_history["unit"] == unit].sort_values("cycle")
+        actual = self.official_rul[unit] if mode == "evaluation" else None
+        return {
+            **self._summary(row, critical_threshold, attention_threshold),
+            "dataset": "NASA C-MAPSS FD001",
+            "official_rul_cycles": actual,
+            "rul_history": [
+                {"cycle": int(point.cycle), "predicted_rul_cycles": float(point.predicted_rul_cycles)}
+                for point in history_rows.itertuples(index=False)
+            ],
+            "sensor_history": [
+                {
+                    "cycle": int(sensor.cycle),
+                    "sensors": {name: float(getattr(sensor, name)) for name in self.kept_sensors},
+                }
+                for sensor in sensor_rows.itertuples(index=False)
+            ],
+            "explanation": {
+                "status": "pending",
+                "message": "Feature attribution is not available: no SHAP explanation artifact is produced by the selected notebook model.",
+                "contributions": None,
+            },
+            "maintenance_guidance": {
+                "status": "available",
+                "rule": f"predicted_rul_cycles <= {attention_threshold}",
+                "message": f"{_suggested_step(priority)} under the configured planning threshold of {attention_threshold} cycles. This is a research planning rule, not a safety limit.",
+            },
+        }
+
+    def get_performance(self) -> dict[str, Any]:
+        _, engines, _ = self._require_ready()
+        units = engines["unit"].to_numpy(dtype=int)
+        predicted = engines["predicted_rul_cycles"].to_numpy(dtype=float)
+        actual = np.asarray([self.official_rul[int(unit)] for unit in units], dtype=float)
+        residual = predicted - actual
+        overall = _score(actual, predicted)
+        variance = float(np.square(actual - actual.mean()).sum())
+        r2 = 1 - float(np.square(residual).sum()) / variance if variance > 0 else 0.0
+
+        range_metrics = []
+        for label, mask in [
+            ("All engines", np.ones(len(actual), dtype=bool)),
+            (f"Official RUL ≤ {PREDICTION_CAP}", actual <= PREDICTION_CAP),
+            (f"Official RUL > {PREDICTION_CAP}", actual > PREDICTION_CAP),
+        ]:
+            scores = _score(actual[mask], predicted[mask])
+            if scores["n"] == 0:
+                continue
+            range_metrics.append(
+                {
+                    "range": label,
+                    "engines": int(scores["n"]),
+                    "mae_cycles": float(scores["mae"]),
+                    "rmse_cycles": float(scores["rmse"]),
+                    "nasa_score": float(scores["nasa"]),
+                    "error_direction": str(scores["direction"]),
+                }
+            )
+
+        bin_width = 5
+        left = math.floor(float(residual.min()) / bin_width) * bin_width
+        right = math.ceil(float(residual.max()) / bin_width) * bin_width
+        if left == right:
+            right += bin_width
+        edges = np.arange(left, right + bin_width, bin_width)
+        if len(edges) < 2:
+            edges = np.array([left, left + bin_width])
+        counts, boundaries = np.histogram(residual, bins=edges)
+        residual_distribution = [
+            {"residual_cycles": int(round((boundaries[index] + boundaries[index + 1]) / 2)), "count": int(count)}
+            for index, count in enumerate(counts)
+            if count > 0
+        ]
+        points = [
+            {
+                "engine_id": f"ENG-{int(unit):03d}",
+                "actual_rul_cycles": int(actual_value),
+                "predicted_rul_cycles": float(predicted_value),
+                "residual_cycles": float(error),
+            }
+            for unit, actual_value, predicted_value, error in zip(units, actual, predicted, residual, strict=True)
+        ]
+        return {
+            "split": "FD001 official test · evaluation only",
+            "engine_count": len(points),
+            "mae_cycles": float(overall["mae"]),
+            "rmse_cycles": float(overall["rmse"]),
+            "r2": float(r2),
+            "nasa_score": float(overall["nasa"]),
+            "median_absolute_error_cycles": float(np.median(np.abs(residual))),
+            "prediction_cap_cycles": PREDICTION_CAP,
+            "evaluation_points": points,
+            "residual_distribution": residual_distribution,
+            "by_rul_range": range_metrics,
+            "limitations": LIMITATIONS,
+        }
+
+    def export_performance_csv(self) -> str:
+        performance = self.get_performance()
+        frame = pd.DataFrame(performance["evaluation_points"])
+        frame["absolute_error_cycles"] = (frame["predicted_rul_cycles"] - frame["actual_rul_cycles"]).abs()
+        return frame.to_csv(index=False, float_format="%.6f")
+
+    def calculate_cost_scenario(self, request: CostScenarioRequest) -> dict[str, Any]:
+        _, engines, _ = self._require_ready()
+        horizon = request.scenario_horizon_cycles
+        threshold = request.attention_threshold_cycles
+        interval = request.fixed_interval_cycles
+        predictions = engines["predicted_rul_cycles"].to_numpy(dtype=float)
+        current_cycles = engines["cycle"].to_numpy(dtype=int)
+
+        run_failures = int((predictions <= horizon).sum())
+        fixed_interventions = 0
+        fixed_failures = 0
+        model_interventions = 0
+        model_failures = 0
+        for current_cycle, predicted_rul in zip(current_cycles, predictions, strict=True):
+            next_service = interval - (int(current_cycle) % interval)
+            if next_service == 0:
+                next_service = interval
+            due_services = 0
+            if next_service <= horizon:
+                due_services = 1 + (horizon - next_service) // interval
+            fixed_interventions += due_services
+            if predicted_rul <= horizon and next_service > predicted_rul:
+                fixed_failures += 1
+
+            cycles_until_model_review = max(float(predicted_rul) - threshold, 0.0)
+            intervention_in_horizon = cycles_until_model_review <= horizon
+            if intervention_in_horizon:
+                model_interventions += 1
+            if predicted_rul <= horizon and not intervention_in_horizon:
+                model_failures += 1
+
+        specs = [
+            (
+                "run_to_failure",
+                "Run-to-Failure",
+                0,
+                run_failures,
+                "Assumed event count: engines whose predicted RUL is within the scenario horizon; no preventive service is modeled.",
+            ),
+            (
+                "fixed_schedule",
+                "Fixed Schedule",
+                fixed_interventions,
+                fixed_failures,
+                "Services occur at fixed cycle multiples inside the horizon; a predicted in-horizon event is counted only when it precedes the next scheduled service.",
+            ),
+            (
+                "model_driven",
+                "Model-Driven Policy",
+                model_interventions,
+                model_failures,
+                "One preventive review is counted per engine when its predicted RUL reaches the attention band within the horizon; no post-service failures are projected.",
+            ),
+        ]
+        strategies = []
+        for key, label, interventions, failures, explanation in specs:
+            preventive_cost = interventions * request.preventive_cost_usd
+            failure_cost = failures * request.failure_cost_usd
+            strategies.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "total_cost_usd": float(preventive_cost + failure_cost),
+                    "preventive_interventions": int(interventions),
+                    "assumed_failures": int(failures),
+                    "preventive_cost_usd": float(preventive_cost),
+                    "failure_cost_usd": float(failure_cost),
+                    "explanation": explanation,
+                }
+            )
+        run_total = strategies[0]["total_cost_usd"]
+        model_total = strategies[2]["total_cost_usd"]
+        return {
+            "status": "available",
+            "assumptions": request.model_dump(),
+            "strategies": strategies,
+            "savings_vs_run_to_failure_usd": float(run_total - model_total),
+            "provenance": "scenario_assumption",
+        }

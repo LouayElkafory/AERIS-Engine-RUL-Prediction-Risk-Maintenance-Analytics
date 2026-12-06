@@ -1,0 +1,14 @@
+.venv/
+node_modules/
+.pnpm-store/
+work/
+frontend/node_modules/
+frontend/dist/
+executed/
+.codex-aeris-guide-build/
+*.ipynb
+*.pdf
+tests/
+docs/
+design/
+output/
