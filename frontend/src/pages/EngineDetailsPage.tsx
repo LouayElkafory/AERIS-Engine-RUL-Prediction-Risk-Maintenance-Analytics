@@ -108,7 +108,7 @@ export function EngineDetailsPage() {
 
         {state.status === 'error' ? <StateNotice state={state} onRetry={retry} /> : <>
           <section className="metric-grid metric-grid--four engine-metrics">
-            <MetricCard label="Predicted remaining useful life" value={details?.predicted_rul_cycles ?? null} unit="cycles" helper="Model Output · cycles" provenance={details?.prediction_status === 'available' ? 'model' : 'pending'} icon="clock" />
+            <MetricCard label="Predicted remaining useful life" value={formatCycles(details?.predicted_rul_cycles)} unit="cycles" helper="Model Output · cycles" provenance={details?.prediction_status === 'available' ? 'model' : 'pending'} icon="clock" />
             <article className="metric-card"><div className="metric-card-top"><span>Maintenance planning priority</span><Icon name="filter" size={17} /></div><div className="metric-value metric-value--text">{details ? <RiskBadge priority={details.priority} /> : 'Pending'}</div><p className="metric-helper">Planning Rule · from RUL thresholds</p><DataLabel type="planning" /></article>
             <MetricCard label="Current operating cycle" value={details?.current_cycle ?? null} helper="Last observed cycle · test data" provenance={details ? 'evaluation' : 'pending'} icon="engine" />
             <MetricCard label="Official RUL" value={mode === 'evaluation' ? details?.official_rul_cycles ?? null : null} helper={mode === 'evaluation' ? 'Evaluation-Only Ground Truth' : 'Hidden in planning mode'} provenance="evaluation" icon="model" />
@@ -164,4 +164,8 @@ export function EngineDetailsPage() {
 
 function ChartPlaceholder({ state, text, retry }: { state: ResourceState<EngineDetails | null>; text: string; retry: () => void }) {
   return <div className="chart-empty-grid">{state.status === 'error' ? <StateNotice state={state} onRetry={retry} /> : <div className="chart-empty-message"><DataLabel type="pending" /><span>{text}</span></div>}</div>
+}
+
+function formatCycles(value: number | null | undefined) {
+  return value == null ? null : value.toFixed(2)
 }
