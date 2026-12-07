@@ -129,9 +129,9 @@ export function EngineDetailsPage() {
             </Panel>
 
             <Panel title="Model explanation (SHAP)" label={details?.explanation.status === 'available' ? 'model' : 'pending'} className="explanation-panel">
-              <div className="explanation-copy"><p>{details?.explanation.message ?? 'Model explanation unavailable. SHAP analysis has not been connected for this prediction.'}</p>
-                {details?.explanation.contributions?.length ? <div className="contribution-list">{details.explanation.contributions.map((item) => <div key={item.feature}><span>{item.feature}</span><strong className={item.contribution < 0 ? 'contribution-negative' : ''}>{item.contribution > 0 ? '+' : ''}{item.contribution.toFixed(3)}</strong></div>)}</div> : <strong className="muted">Pending · no feature contributions are shown</strong>}
-                <h3>How to read it</h3><p>Feature contributions describe how the model arrived at its prediction. They do not establish physical causality.</p>
+              <div className="explanation-copy"><p>{details?.explanation.message ?? 'TreeSHAP contributions will appear when the model explanation is available.'}</p>
+                {details?.explanation.contributions?.length ? <div className="contribution-list">{details.explanation.contributions.map((item) => <div key={item.feature}><span>{item.feature}</span><strong className={item.contribution < 0 ? 'contribution-negative' : ''}>{item.contribution > 0 ? '+' : ''}{item.contribution.toFixed(3)}</strong></div>)}</div> : <strong className="muted">{details?.explanation.status === 'pending' ? 'Pending · no feature contributions are shown' : 'No feature contributions are available.'}</strong>}
+                <h3>How to read it</h3><p>Positive values push predicted RUL higher; negative values push it lower. Contributions describe the model output and do not establish physical causality.</p>
                 <h3>About the 125-cycle cap</h3><p>Predictions near 125 cycles represent the model's capped output range and should not be interpreted as exact early-life RUL.</p>
               </div>
             </Panel>

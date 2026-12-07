@@ -52,6 +52,7 @@ export interface CostScenarioRequest {
   preventive_cost_usd: number
   failure_cost_usd: number
   fixed_interval_cycles: number
+  preventive_effectiveness_pct: number
 }
 
 export interface CostStrategy {

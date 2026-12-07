@@ -73,7 +73,8 @@ def test_engine_planning_hides_labels_and_evaluation_returns_official_label(clie
     assert evaluation_body["official_rul_cycles"] is not None
     assert len(planning_body["rul_history"]) > 1
     assert len(planning_body["sensor_history"]) > 1
-    assert planning_body["explanation"]["status"] == "pending"
+    assert planning_body["explanation"]["status"] == "available"
+    assert len(planning_body["explanation"]["contributions"]) == 5
     assert planning_body["prediction_status"] == "available"
     custom = client.get("/api/v1/engines/ENG-001?mode=planning&critical_max_cycles=124&attention_max_cycles=125")
     assert custom.status_code == 200

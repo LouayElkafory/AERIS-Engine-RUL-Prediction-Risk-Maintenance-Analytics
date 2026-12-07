@@ -51,10 +51,10 @@ export function ModelPerformancePage() {
       {activeDataset && <div className="assumption-banner"><DataLabel type="evaluation" /><span>The active upload is used in Fleet Overview, Engine Details, and Cost Comparison. Model metrics stay on the separate 80-engine labeled evaluation cohort because uploaded files do not provide official RUL labels.</span></div>}
 
       <section className="metric-grid metric-grid--four" aria-label="Model evaluation metrics">
-        <MetricCard label="MAE" value={data?.mae_cycles ?? null} unit="cycles" helper="Average absolute error" provenance="evaluation" helpText="Mean absolute error: the average absolute difference between predicted and official RUL, measured in cycles." />
-        <MetricCard label="RMSE" value={data?.rmse_cycles ?? null} unit="cycles" helper="Penalizes large errors more" provenance="evaluation" helpText="Root mean squared error weights larger errors more strongly than MAE." />
-        <MetricCard label="R²" value={data?.r2 ?? null} helper="Share of RUL variation explained" provenance="evaluation" helpText="R² describes variation explained by the regression. It is not a percentage classification accuracy." />
-        <MetricCard label="NASA score" value={data?.nasa_score ?? null} helper="Sum over evaluated engines · lower is better" provenance="evaluation" helpText="The benchmark score penalizes late predictions more sharply than early predictions; lower totals are better." />
+        <MetricCard label="MAE" value={formatMetric(data?.mae_cycles)} unit="cycles" helper="Average absolute error" provenance="evaluation" helpText="Mean absolute error: the average absolute difference between predicted and official RUL, measured in cycles." />
+        <MetricCard label="RMSE" value={formatMetric(data?.rmse_cycles)} unit="cycles" helper="Penalizes large errors more" provenance="evaluation" helpText="Root mean squared error weights larger errors more strongly than MAE." />
+        <MetricCard label="R²" value={formatMetric(data?.r2)} helper="Share of RUL variation explained" provenance="evaluation" helpText="R² describes variation explained by the regression. It is not a percentage classification accuracy." />
+        <MetricCard label="NASA score" value={formatMetric(data?.nasa_score)} helper="Sum over evaluated engines · lower is better" provenance="evaluation" helpText="The benchmark score penalizes late predictions more sharply than early predictions; lower totals are better." />
       </section>
       <div className="metric-footnote"><Icon name="info" size={14} />{data ? <>Median absolute error: <strong>{formatValue(data.median_absolute_error_cycles)} cycles</strong> · Test engines: <strong>{data.engine_count}</strong> · Predictions clipped to <strong>0–{data.prediction_cap_cycles} cycles</strong>.</> : 'Evaluation values appear when the model-performance API is available. R² is not a percentage accuracy.'}</div>
       {exportError && <StateNotice state={{ status: 'error', message: exportError }} />}
@@ -98,4 +98,8 @@ function ChartEmpty({ state, title, message, retry, compact = false }: { state: 
 
 function formatValue(value: number | null) {
   return value === null ? '—' : value.toFixed(2)
+}
+
+function formatMetric(value: number | null | undefined) {
+  return value == null ? null : value.toFixed(2)
 }

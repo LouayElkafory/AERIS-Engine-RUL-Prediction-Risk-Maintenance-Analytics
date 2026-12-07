@@ -76,6 +76,7 @@ class CostScenarioRequest(BaseModel):
     preventive_cost_usd: float = Field(ge=0, le=1_000_000_000, allow_inf_nan=False)
     failure_cost_usd: float = Field(ge=0, le=1_000_000_000, allow_inf_nan=False)
     fixed_interval_cycles: int = Field(ge=1, le=100_000)
+    preventive_effectiveness_pct: float = Field(default=80, ge=0, le=100, allow_inf_nan=False)
 
 
 class CostStrategy(BaseModel):
@@ -83,7 +84,7 @@ class CostStrategy(BaseModel):
     label: str
     total_cost_usd: float | None
     preventive_interventions: int | None
-    assumed_failures: int | None
+    assumed_failures: float | None
     preventive_cost_usd: float | None
     failure_cost_usd: float | None
     explanation: str

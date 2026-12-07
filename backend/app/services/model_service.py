@@ -360,6 +360,7 @@ class CmapssService:
         sensor_rows = raw[raw["unit"] == unit]
         history_rows = feature_history[feature_history["unit"] == unit].sort_values("cycle")
         actual = self.official_rul[unit] if mode == "evaluation" and uploaded is None else None
+        explanation = self._explain_engine(history_rows)
         return {
             **self._summary(row, critical_threshold, attention_threshold),
             "dataset": uploaded["dataset_name"] if uploaded else "NASA C-MAPSS FD001 evaluation cohort (80 engines)",
@@ -375,17 +376,44 @@ class CmapssService:
                 }
                 for sensor in sensor_rows.itertuples(index=False)
             ],
-            "explanation": {
-                "status": "pending",
-                "message": "Feature attribution is not available: no SHAP explanation artifact is produced by the selected notebook model.",
-                "contributions": None,
-            },
+            "explanation": explanation,
             "maintenance_guidance": {
                 "status": "available",
                 "rule": f"predicted_rul_cycles <= {attention_threshold}",
                 "message": f"{_suggested_step(priority)} under the configured planning threshold of {attention_threshold} cycles. This is a research planning rule, not a safety limit.",
             },
         }
+
+    def _explain_engine(self, history_rows: pd.DataFrame) -> dict[str, Any]:
+        """Return the strongest native XGBoost TreeSHAP contributions for the latest row."""
+        try:
+            if self.model is None or history_rows.empty or not self.features:
+                raise ValueError("The model or latest engine feature row is unavailable.")
+            from xgboost import DMatrix
+
+            scaler = self.model.named_steps["scale"]
+            estimator = self.model.named_steps["xgb"]
+            latest = history_rows.iloc[[-1]][self.features]
+            scaled = scaler.transform(latest)
+            raw_contributions = estimator.get_booster().predict(
+                DMatrix(scaled), pred_contribs=True
+            )[0, :-1]
+            order = np.argsort(np.abs(raw_contributions))[::-1][:5]
+            contributions = [
+                {"feature": self.features[int(index)], "contribution": float(raw_contributions[index])}
+                for index in order
+            ]
+            return {
+                "status": "available",
+                "message": "Native XGBoost TreeSHAP contributions for the latest engine observation. Positive values push predicted RUL higher; negative values push it lower.",
+                "contributions": contributions,
+            }
+        except Exception as error:
+            return {
+                "status": "unavailable",
+                "message": f"Feature attribution is unavailable for this model output: {error}",
+                "contributions": None,
+            }
 
     def get_performance(self) -> dict[str, Any]:
         _, engines, _ = self._require_ready()
@@ -477,30 +505,39 @@ class CmapssService:
         threshold = request.attention_threshold_cycles
         interval = request.fixed_interval_cycles
         predictions = engines["predicted_rul_cycles"].to_numpy(dtype=float)
-        current_cycles = engines["cycle"].to_numpy(dtype=int)
 
         run_failures = int((predictions <= horizon).sum())
         fixed_interventions = 0
-        fixed_failures = 0
+        fixed_failures = 0.0
         model_interventions = 0
-        model_failures = 0
-        for current_cycle, predicted_rul in zip(current_cycles, predictions, strict=True):
-            next_service = interval - (int(current_cycle) % interval)
-            if next_service == 0:
-                next_service = interval
-            due_services = 0
-            if next_service <= horizon:
-                due_services = 1 + (horizon - next_service) // interval
-            fixed_interventions += due_services
-            if predicted_rul <= horizon and next_service > predicted_rul:
-                fixed_failures += 1
+        model_failures = 0.0
+        residual_failure_fraction = 1.0 - request.preventive_effectiveness_pct / 100.0
+        for predicted_rul in predictions:
+            failure_in_horizon = float(predicted_rul) <= horizon
 
-            cycles_until_model_review = max(float(predicted_rul) - threshold, 0.0)
-            intervention_in_horizon = cycles_until_model_review <= horizon
-            if intervention_in_horizon:
-                model_interventions += 1
-            if predicted_rul <= horizon and not intervention_in_horizon:
-                model_failures += 1
+            # With no maintenance history, model one upcoming service opportunity
+            # relative to the current observation instead of guessing from cycle modulo.
+            fixed_service_time = float(interval)
+            fixed_service_in_horizon = fixed_service_time <= horizon and (
+                not failure_in_horizon or fixed_service_time < float(predicted_rul)
+            )
+            fixed_interventions += int(fixed_service_in_horizon)
+            if failure_in_horizon:
+                fixed_failures += (
+                    residual_failure_fraction
+                    if fixed_service_in_horizon and fixed_service_time < float(predicted_rul)
+                    else 1.0
+                )
+
+            model_review_time = max(float(predicted_rul) - threshold, 0.0)
+            model_service_in_horizon = float(predicted_rul) > 0 and model_review_time <= horizon
+            model_interventions += int(model_service_in_horizon)
+            if failure_in_horizon:
+                model_failures += (
+                    residual_failure_fraction
+                    if model_service_in_horizon and model_review_time < float(predicted_rul)
+                    else 1.0
+                )
 
         specs = [
             (
@@ -515,14 +552,14 @@ class CmapssService:
                 "Fixed Schedule",
                 fixed_interventions,
                 fixed_failures,
-                "Services occur at fixed cycle multiples inside the horizon; a predicted in-horizon event is counted only when it precedes the next scheduled service.",
+                "One fixed service opportunity is scheduled one interval after the current observation. If it occurs by the predicted failure, it reduces expected failures by the user-selected effectiveness assumption.",
             ),
             (
                 "model_driven",
                 "Model-Driven Policy",
                 model_interventions,
                 model_failures,
-                "One preventive review is counted per engine when its predicted RUL reaches the attention band within the horizon; no post-service failures are projected.",
+                "One review is scheduled when predicted RUL reaches the attention band. If it occurs by the predicted failure, it reduces expected failures by the user-selected effectiveness assumption.",
             ),
         ]
         strategies = []
@@ -535,7 +572,7 @@ class CmapssService:
                     "label": label,
                     "total_cost_usd": float(preventive_cost + failure_cost),
                     "preventive_interventions": int(interventions),
-                    "assumed_failures": int(failures),
+                    "assumed_failures": float(failures),
                     "preventive_cost_usd": float(preventive_cost),
                     "failure_cost_usd": float(failure_cost),
                     "explanation": explanation,

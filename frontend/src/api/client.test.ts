@@ -37,6 +37,7 @@ describe('active uploaded dataset API wiring', () => {
       preventive_cost_usd: 8000,
       failure_cost_usd: 40000,
       fixed_interval_cycles: 150,
+      preventive_effectiveness_pct: 80,
     }
 
     await getEngine('ENG-008', 'planning', undefined, 15, 30, 'upload-123')

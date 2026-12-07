@@ -12,6 +12,7 @@ const initialValues: CostScenarioRequest = {
   preventive_cost_usd: 8000,
   failure_cost_usd: 40000,
   fixed_interval_cycles: 150,
+  preventive_effectiveness_pct: 80,
 }
 const initialText: Record<keyof CostScenarioRequest, string> = Object.fromEntries(Object.entries(initialValues).map(([key, value]) => [key, String(value)])) as Record<keyof CostScenarioRequest, string>
 
@@ -51,6 +52,7 @@ export function CostComparisonPage() {
     if (!Number.isFinite(values.preventive_cost_usd) || values.preventive_cost_usd < 0 || values.preventive_cost_usd > 1_000_000_000) errors.preventive_cost_usd = 'Enter an amount from 0 to 1,000,000,000.'
     if (!Number.isFinite(values.failure_cost_usd) || values.failure_cost_usd < 0 || values.failure_cost_usd > 1_000_000_000) errors.failure_cost_usd = 'Enter an amount from 0 to 1,000,000,000.'
     if (!Number.isInteger(values.fixed_interval_cycles) || values.fixed_interval_cycles < 1 || values.fixed_interval_cycles > 100000) errors.fixed_interval_cycles = 'Enter a whole number from 1 to 100,000.'
+    if (!Number.isFinite(values.preventive_effectiveness_pct) || values.preventive_effectiveness_pct < 0 || values.preventive_effectiveness_pct > 100) errors.preventive_effectiveness_pct = 'Enter a percentage from 0 to 100.'
     setFieldErrors(errors)
     return Object.keys(errors).length === 0
   }
@@ -99,8 +101,9 @@ export function CostComparisonPage() {
           <ScenarioField label="Preventive cost (USD)" value={valueText.preventive_cost_usd} error={fieldErrors.preventive_cost_usd} hint="Per intervention · 0–1,000,000,000." min={0} max={1000000000} onChange={(value) => update('preventive_cost_usd', value)} />
           <ScenarioField label="Failure cost (USD)" value={valueText.failure_cost_usd} error={fieldErrors.failure_cost_usd} hint="Per event · 0–1,000,000,000." min={0} max={1000000000} onChange={(value) => update('failure_cost_usd', value)} />
           <ScenarioField label="Fixed-schedule interval (cycles)" value={valueText.fixed_interval_cycles} error={fieldErrors.fixed_interval_cycles} hint="Positive integer, max 100,000." min={1} max={100000} onChange={(value) => update('fixed_interval_cycles', value)} />
+          <ScenarioField label="Preventive effectiveness (%)" value={valueText.preventive_effectiveness_pct} error={fieldErrors.preventive_effectiveness_pct} hint="Assumed reduction in failure events after service · 0–100%." min={0} max={100} onChange={(value) => update('preventive_effectiveness_pct', value)} />
         </form>
-        {Number.isFinite(values.fixed_interval_cycles) && values.fixed_interval_cycles > 0 && Number.isFinite(values.scenario_horizon_cycles) && values.scenario_horizon_cycles > 0 && values.fixed_interval_cycles > values.scenario_horizon_cycles && <p className="scenario-warning">The interval exceeds the horizon from cycle zero; some engines may still have a due interval based on their current observed cycle.</p>}
+        {Number.isFinite(values.fixed_interval_cycles) && values.fixed_interval_cycles > 0 && Number.isFinite(values.scenario_horizon_cycles) && values.scenario_horizon_cycles > 0 && values.fixed_interval_cycles > values.scenario_horizon_cycles && <p className="scenario-warning">The interval is longer than the selected horizon, so fixed-schedule service will not be counted.</p>}
         {status === 'error' && <StateNotice state={{ status: 'error', message: error }} onRetry={() => formRef.current?.requestSubmit()} />}
         {status === 'loading' && <div className="loading-inline" role="status"><span className="spinner" />Applying the scenario to available model outputs…<button type="button" className="text-button" onClick={cancelScenario}>Cancel</button></div>}
       </Panel>
@@ -131,19 +134,20 @@ export function CostComparisonPage() {
         <div className="table-scroll"><table className="cost-table"><thead><tr><th>Cost category</th><th>Run-to-Failure</th><th>Fixed Schedule</th><th>Model-Driven Policy</th></tr></thead><tbody>
           <CostRow label="Preventive intervention count" strategies={result} field="preventive_interventions" formatter={(value) => value === null ? '—' : String(value)} />
           <CostRow label="Preventive maintenance cost" strategies={result} field="preventive_cost_usd" formatter={formatOptionalCurrency} />
-          <CostRow label="In-service failure count" strategies={result} field="assumed_failures" formatter={(value) => value === null ? '—' : String(value)} />
+          <CostRow label="Expected in-service failures" strategies={result} field="assumed_failures" formatter={formatExpectedCount} />
           <CostRow label="In-service failure cost" strategies={result} field="failure_cost_usd" formatter={formatOptionalCurrency} />
           <tr className="total-row"><th>Total scenario cost</th>{(result?.strategies ?? [null, null, null]).map((strategy, index) => <td key={index}>{strategy?.total_cost_usd === null || !strategy ? '—' : formatCurrency(strategy.total_cost_usd)}</td>)}</tr>
         </tbody></table></div>
-          <p className="table-footnote">Total = interventions × preventive cost + assumed failures × failure cost. Fixed-schedule services are counted per engine when the next interval boundary falls inside the selected horizon.</p>
+          <p className="table-footnote">Total = interventions × preventive cost + expected failures × failure cost. Expected failures can be fractional because preventive effectiveness is an assumption.</p>
       </Panel>
 
       <section className="cost-explainer-grid">
         <div className="savings-card"><span>MODEL-DRIVEN VS. RUN-TO-FAILURE · SCENARIO</span><strong>{result?.savings_vs_run_to_failure_usd == null ? '—' : `${formatCurrency(result.savings_vs_run_to_failure_usd)} saved`}</strong><p>Illustrative scenario difference — not realized operational savings.</p><small>{result ? 'All three strategies have been calculated.' : 'Shown once all three strategies are calculated.'}</small></div>
         <Panel title="How this scenario is calculated" className="scenario-method-panel">
-          <p><DataLabel type="scenario" /> Preventive: {formatCurrency(values.preventive_cost_usd)} per intervention · In-service failure: {formatCurrency(values.failure_cost_usd)} per event</p>
-          <p>Run-to-Failure counts engines whose current predicted RUL is within the horizon. Fixed Schedule counts each engine's upcoming interval boundaries from its last observed cycle.</p>
-          <p>Model-Driven schedules one review when predicted RUL reaches the {values.attention_threshold_cycles}-cycle attention band during the horizon. These deterministic event counts are scenario assumptions, not failure probabilities.</p>
+          <p><DataLabel type="scenario" /> Preventive: {formatCurrency(values.preventive_cost_usd)} per intervention · In-service failure: {formatCurrency(values.failure_cost_usd)} per event · Assumed preventive effectiveness: {values.preventive_effectiveness_pct}%</p>
+          <p>Run-to-Failure counts engines whose current predicted RUL is within the horizon. Fixed Schedule assumes the first service is one selected interval after the current observation; no maintenance history is available to infer prior service dates.</p>
+          <p>Model-Driven schedules one review when predicted RUL reaches the {values.attention_threshold_cycles}-cycle attention band. If service occurs before predicted failure, the selected effectiveness reduces expected failures; it never removes every event automatically.</p>
+          <p>Each engine has at most one service opportunity and one possible failure event in this horizon. No post-maintenance RUL reset or repeated failure cycle is simulated. These are scenario assumptions, not calibrated probabilities or operational savings.</p>
           <p>Retrospective benchmark evaluation and hypothetical scenario simulation are separate. Official test RUL labels are not simulated as future failures. The model gives one prediction per engine at its last observed cycle.</p>
         </Panel>
       </section>
@@ -168,4 +172,8 @@ function formatCurrency(value: number) {
 
 function formatOptionalCurrency(value: number | null) {
   return value === null ? '—' : formatCurrency(value)
+}
+
+function formatExpectedCount(value: number | null) {
+  return value === null ? '—' : value.toFixed(1)
 }
