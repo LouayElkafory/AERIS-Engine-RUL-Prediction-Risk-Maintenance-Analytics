@@ -4,6 +4,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { postCostScenario } from '../api/client'
 import { DataLabel, Panel, PageHeading, StateNotice } from '../components/Ui'
 import type { CostScenarioRequest, CostScenarioResponse } from '../types/api'
+import { useActiveDataset } from '../state/ActiveDatasetContext'
 
 const initialValues: CostScenarioRequest = {
   attention_threshold_cycles: 30,
@@ -21,6 +22,7 @@ const strategyLabels = {
 } as const
 
 export function CostComparisonPage() {
+  const { activeDataset } = useActiveDataset()
   const [values, setValues] = useState(initialValues)
   const [valueText, setValueText] = useState(initialText)
   const [result, setResult] = useState<CostScenarioResponse | null>(null)
@@ -62,7 +64,7 @@ export function CostComparisonPage() {
     setStatus('loading')
     setError('')
     try {
-      const response = await postCostScenario(values, controller.signal)
+      const response = await postCostScenario(values, controller.signal, activeDataset?.datasetId)
       setResult(response)
       setStatus('idle')
     } catch (cause) {
@@ -88,7 +90,7 @@ export function CostComparisonPage() {
   return (
     <div className="page-stack">
       <PageHeading title="Maintenance Cost Comparison" description="Compare three strategies under hypothetical, user-defined scenario assumptions. Not actual operational costs." action={<Link className="text-link back-link" to="/fleet"><span aria-hidden="true">←</span> Back to fleet</Link>} />
-      <div className="assumption-banner"><DataLabel type="scenario" /><span>FD001 is a benchmark, not an operating fleet. Every cost and event count here is illustrative and kept separate from retrospective benchmark evaluation.</span></div>
+      <div className="assumption-banner"><DataLabel type="scenario" /><span>{activeDataset ? `Scenario counts use ${activeDataset.engineCount} engines from the active upload “${activeDataset.datasetName}”. Costs remain illustrative assumptions, not operational savings.` : 'Scenario counts use the 80-engine FD001 evaluation cohort. Every cost and event count is illustrative and kept separate from retrospective benchmark evaluation.'}</span></div>
 
       <Panel title="Scenario inputs" label="scenario" action={<button className="button button--primary" type="submit" form="scenario-form" disabled={status === 'loading'}>{status === 'loading' ? <><span className="button-spinner" /> Applying…</> : 'Apply scenario'}</button>} className="scenario-input-panel">
         <form id="scenario-form" ref={formRef} className="scenario-form" onSubmit={applyScenario} noValidate>

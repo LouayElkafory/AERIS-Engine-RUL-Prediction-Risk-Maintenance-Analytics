@@ -5,6 +5,7 @@ import { DataLegend, LoadingRows, MetricCard, PageHeading, Panel, ResearchBanner
 import { Icon } from '../components/Icon'
 import { useApiResource } from '../hooks/useApiResource'
 import type { RiskPriority } from '../types/api'
+import { useActiveDataset } from '../state/ActiveDatasetContext'
 
 const PAGE_SIZE = 6
 const priorities: Array<{ key: 'all' | RiskPriority; label: string }> = [
@@ -19,14 +20,25 @@ function pluralEngines(value: number) {
 }
 
 export function FleetPage() {
-  const [criticalDraft, setCriticalDraft] = useState('15')
-  const [attentionDraft, setAttentionDraft] = useState('30')
-  const [thresholds, setThresholds] = useState({ critical: 15, attention: 30 })
+  const { activeDataset } = useActiveDataset()
+  const [criticalDraft, setCriticalDraft] = useState(String(activeDataset?.criticalMaxCycles ?? 15))
+  const [attentionDraft, setAttentionDraft] = useState(String(activeDataset?.attentionMaxCycles ?? 30))
+  const [thresholds, setThresholds] = useState({ critical: activeDataset?.criticalMaxCycles ?? 15, attention: activeDataset?.attentionMaxCycles ?? 30 })
   const [thresholdError, setThresholdError] = useState('')
   const [searchDraft, setSearchDraft] = useState('')
   const [search, setSearch] = useState('')
   const [priority, setPriority] = useState<'all' | RiskPriority>('all')
   const [page, setPage] = useState(1)
+
+  useEffect(() => {
+    const critical = activeDataset?.criticalMaxCycles ?? 15
+    const attention = activeDataset?.attentionMaxCycles ?? 30
+    setCriticalDraft(String(critical))
+    setAttentionDraft(String(attention))
+    setThresholds({ critical, attention })
+    setPage(1)
+    setPriority('all')
+  }, [activeDataset?.datasetId])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -45,8 +57,8 @@ export function FleetPage() {
     pageSize: PAGE_SIZE,
     sort: 'predicted_rul_asc',
   }), [thresholds, search, priority, page])
-  const resourceKey = JSON.stringify(query)
-  const { state, retry } = useApiResource(resourceKey, (signal) => getFleet(query, signal))
+  const resourceKey = JSON.stringify({ ...query, datasetId: activeDataset?.datasetId })
+  const { state, retry } = useApiResource(resourceKey, (signal) => getFleet(query, signal, activeDataset?.datasetId))
   const data = state.status === 'ready' ? state.data : null
 
   function applyPlanningRule(event: FormEvent<HTMLFormElement>) {
@@ -78,14 +90,14 @@ export function FleetPage() {
     <div className="page-stack">
       <PageHeading
         title="Fleet Overview"
-        description="Monitor predicted remaining useful life across the benchmark fleet and prioritize engines for further inspection."
-        badge={<span className="benchmark-badge"><span className="live-dot" />NASA C-MAPSS FD001 · simulated benchmark</span>}
+        description={activeDataset ? `Showing ${activeDataset.engineCount} engines from ${activeDataset.datasetName}. Fleet, engine details, and cost scenarios use this active upload.` : 'Monitor predicted remaining useful life across the 80-engine evaluation cohort and prioritize engines for further inspection.'}
+        badge={<span className="benchmark-badge"><span className="live-dot" />{activeDataset ? `Active upload · ${activeDataset.engineCount} engines` : 'NASA C-MAPSS FD001 · 80-engine cohort'}</span>}
       />
       <ResearchBanner compact />
       <DataLegend />
 
       <section className="metric-grid metric-grid--three" aria-label="Fleet metrics">
-        <MetricCard label="Total engines" value={data?.total_engines ?? null} helper="NASA C-MAPSS FD001 benchmark test set" provenance="evaluation" icon="engine" />
+        <MetricCard label="Total engines" value={data?.total_engines ?? null} helper={activeDataset ? 'Engines in the active uploaded file' : 'FD001 evaluation cohort after reserving 20 engines for upload testing'} provenance={activeDataset ? 'model' : 'evaluation'} icon="engine" />
         <MetricCard
           label="Engines requiring attention"
           value={distribution ? distribution.critical + distribution.attention : null}

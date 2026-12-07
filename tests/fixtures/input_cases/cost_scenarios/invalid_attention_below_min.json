@@ -1,0 +1,7 @@
+{
+  "attention_threshold_cycles": 0,
+  "scenario_horizon_cycles": 30,
+  "preventive_cost_usd": 8000,
+  "failure_cost_usd": 40000,
+  "fixed_interval_cycles": 150
+}

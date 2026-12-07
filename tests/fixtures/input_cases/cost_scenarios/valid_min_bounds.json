@@ -1,0 +1,7 @@
+{
+  "attention_threshold_cycles": 1,
+  "scenario_horizon_cycles": 1,
+  "preventive_cost_usd": 0,
+  "failure_cost_usd": 0,
+  "fixed_interval_cycles": 1
+}

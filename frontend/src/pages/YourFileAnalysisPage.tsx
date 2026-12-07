@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react'
 import type { DragEvent } from 'react'
-import { postTestCaseFile, type UploadPredictionResponse } from '../api/client'
+import { Link } from 'react-router'
+import { downloadReservedTestCaseSample, postTestCaseFile, type UploadPredictionResponse } from '../api/client'
 import { DataLabel, DataLegend, MetricCard, PageHeading, Panel, ResearchBanner } from '../components/Ui'
+import { useActiveDataset } from '../state/ActiveDatasetContext'
 
 const TEMPLATE_HEADER = 'unit,cycle,op1,op2,op3,' + Array.from({ length: 21 }, (_, i) => `s${i + 1}`).join(',')
 const TEMPLATE_ROW = '1,1,-0.0007,-0.0004,100.0,518.67,641.82,1589.70,1400.60,14.62,21.61,554.36,2388.06,9046.19,1.30,47.47,521.66,2388.02,8138.62,8.4195,0.03,392,2388,100.00,39.06,23.4190'
@@ -25,6 +27,7 @@ function downloadTemplate() {
 }
 
 export function YourFileAnalysisPage() {
+  const { activeDataset, activateUploadedDataset } = useActiveDataset()
   const inputRef = useRef<HTMLInputElement>(null)
   const [file, setFile] = useState<File | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -33,6 +36,7 @@ export function YourFileAnalysisPage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<UploadPredictionResponse | null>(null)
+  const [hideActiveResult, setHideActiveResult] = useState(false)
 
   function chooseFile(candidate: File | undefined) {
     if (!candidate) return
@@ -43,6 +47,7 @@ export function YourFileAnalysisPage() {
     }
     setError(null)
     setResult(null)
+    setHideActiveResult(true)
     setFile(candidate)
   }
 
@@ -70,7 +75,10 @@ export function YourFileAnalysisPage() {
     setLoading(true)
     setError(null)
     try {
-      setResult(await postTestCaseFile(file, criticalValue, attentionValue))
+      const uploaded = await postTestCaseFile(file, criticalValue, attentionValue)
+      setResult(uploaded)
+      setHideActiveResult(false)
+      activateUploadedDataset(uploaded)
     } catch (caught) {
       setResult(null)
       setError(caught instanceof Error ? caught.message : 'The analysis failed.')
@@ -79,22 +87,33 @@ export function YourFileAnalysisPage() {
     }
   }
 
-  const needsAttention = result ? result.distribution.critical + result.distribution.attention : null
+  const visibleResult = result ?? (hideActiveResult ? null : activeDataset?.response ?? null)
+  const needsAttention = visibleResult ? visibleResult.distribution.critical + visibleResult.distribution.attention : null
+
+  async function downloadReservedSample() {
+    setError(null)
+    try {
+      await downloadReservedTestCaseSample()
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The reserved sample could not be downloaded.')
+    }
+  }
 
   return (
     <div className="page-stack">
       <PageHeading
         title="Your File Analysis"
         description="Upload engine sensor readings, analyze remaining useful life, and prioritize engines for inspection."
-        badge={<DataLabel type={result ? 'model' : 'pending'} />}
+        badge={<DataLabel type={visibleResult ? 'model' : 'pending'} />}
       />
+      {activeDataset && <div className="assumption-banner"><DataLabel type="model" /><span>Active dataset: {activeDataset.datasetName} · {activeDataset.engineCount} engines. Fleet Overview, Engine Details, and Cost Comparison use this dataset until it is cleared.</span></div>}
       <ResearchBanner compact />
       <DataLegend />
 
       <div className="metric-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16, margin: '16px 0' }}>
-        <MetricCard label="Total engines" value={result ? result.engine_count : null} helper="Engine count from the uploaded sensor readings" provenance={result ? 'model' : 'pending'} />
-        <MetricCard label="Engines requiring attention" value={needsAttention} helper={`Planning Rule: predicted RUL ≤ ${attention} cycles`} provenance={result ? 'planning' : 'pending'} />
-        <MetricCard label="Model predictions available" value={result ? `${result.engine_count} / ${result.engine_count}` : null} helper={result ? `${result.row_count} sensor rows analysed` : 'Upload readings and run analysis'} provenance={result ? 'model' : 'pending'} />
+        <MetricCard label="Total engines" value={visibleResult ? visibleResult.engine_count : null} helper="Engine count from the uploaded sensor readings" provenance={visibleResult ? 'model' : 'pending'} />
+        <MetricCard label="Engines requiring attention" value={needsAttention} helper={`Planning Rule: predicted RUL ≤ ${visibleResult?.attention_max_cycles ?? attention} cycles`} provenance={visibleResult ? 'planning' : 'pending'} />
+        <MetricCard label="Model predictions available" value={visibleResult ? `${visibleResult.engine_count} / ${visibleResult.engine_count}` : null} helper={visibleResult ? `${visibleResult.row_count} sensor rows analysed` : 'Upload readings and run analysis'} provenance={visibleResult ? 'model' : 'pending'} />
       </div>
 
       <Panel title="Upload sensor data" subtitle="Upload turbofan sensor readings to compute Remaining Useful Life (RUL) across the fleet." label={file ? 'model' : 'pending'} action={<span className="eyebrow">SCHEMA: FD001</span>}>
@@ -116,6 +135,8 @@ export function YourFileAnalysisPage() {
           </div>
           <div style={{ marginTop: 14 }}>
             <button type="button" onClick={downloadTemplate} style={{ background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', textDecoration: 'underline' }}>Download template file</button>
+            <span aria-hidden="true"> · </span>
+            <button type="button" onClick={downloadReservedSample} style={{ background: 'none', border: 'none', cursor: 'pointer', font: 'inherit', textDecoration: 'underline' }}>Download reserved 20-engine test case</button>
           </div>
         </div>
       </Panel>
@@ -142,12 +163,16 @@ export function YourFileAnalysisPage() {
         </div>
       )}
 
-      {result && (
-        <Panel title="Fleet RUL results" subtitle={`${result.engine_count} engines · most urgent first`} label="model">
+      {visibleResult && (
+        <Panel title="Fleet RUL results" subtitle={`${visibleResult.engine_count} engines · most urgent first`} label="model">
+          <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
+            <Link className="button button--secondary" to="/fleet">Open this dataset in Fleet Overview</Link>
+            <Link className="button button--secondary" to="/costs">Compare scenario costs for this dataset</Link>
+          </div>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
             {(['critical', 'attention', 'healthy'] as const).map((key) => (
               <span key={key} style={{ ...priorityStyle[key], padding: '4px 10px', borderRadius: 999, fontSize: 13, fontWeight: 600 }}>
-                {priorityStyle[key].label}: {result.distribution[key]}
+                {priorityStyle[key].label}: {visibleResult.distribution[key]}
               </span>
             ))}
           </div>
@@ -163,7 +188,7 @@ export function YourFileAnalysisPage() {
                 </tr>
               </thead>
               <tbody>
-                {result.engines.map((engine) => (
+                {visibleResult.engines.map((engine) => (
                   <tr key={engine.engine_id} style={{ borderBottom: '1px solid #eef0f4' }}>
                     <td style={{ padding: 8, fontWeight: 600 }}>{engine.engine_id}</td>
                     <td style={{ padding: 8 }}>{engine.current_cycle}</td>
@@ -177,7 +202,7 @@ export function YourFileAnalysisPage() {
               </tbody>
             </table>
           </div>
-          <p style={{ fontSize: 13, marginTop: 12 }}>{result.note}</p>
+          <p style={{ fontSize: 13, marginTop: 12 }}>{visibleResult.note}</p>
         </Panel>
       )}
     </div>

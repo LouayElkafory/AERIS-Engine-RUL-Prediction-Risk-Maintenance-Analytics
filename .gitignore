@@ -1,0 +1,12 @@
+.venv/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+executed/
+processed/
+frontend/node_modules/
+frontend/dist/
+data/train_FD00[2-4].txt
+data/test_FD00[2-4].txt
+data/RUL_FD00[2-4].txt
+data/readme.txt

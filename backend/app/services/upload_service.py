@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import re
+import uuid
 from typing import Any
 
 import pandas as pd
@@ -88,6 +89,7 @@ def predict_uploaded_test_case(
     text: str,
     critical_max_cycles: int,
     attention_max_cycles: int,
+    file_name: str | None = None,
 ) -> dict[str, Any]:
     raw = parse_test_case(text)
     ordered = raw.sort_values(["unit", "cycle"]).reset_index(drop=True)
@@ -115,10 +117,6 @@ def predict_uploaded_test_case(
                 "priority": priority,
                 "suggested_next_step": _suggested_step(priority),
                 "prediction_status": "available",
-                "rul_history": [
-                    {"cycle": int(cycle), "predicted_rul_cycles": float(value)}
-                    for cycle, value in zip(group["cycle"], group["predicted_rul_cycles"], strict=True)
-                ],
             }
         )
 
@@ -127,8 +125,13 @@ def predict_uploaded_test_case(
     for engine in engines:
         distribution[engine["priority"]] += 1
 
-    return {
+    clean_name = re.split(r"[\\/]", file_name or "Uploaded test case")[-1].strip() or "Uploaded test case"
+    clean_name = clean_name[:120]
+    dataset_id = uuid.uuid4().hex
+    response = {
         "status": "available",
+        "dataset_id": dataset_id,
+        "dataset_name": clean_name,
         "engine_count": len(engines),
         "row_count": int(len(ordered)),
         "critical_max_cycles": critical_max_cycles,
@@ -137,3 +140,12 @@ def predict_uploaded_test_case(
         "engines": engines,
         "note": "Prediction only. The last uploaded cycle of each engine is treated as its current cycle. No official RUL labels are used.",
     }
+    history = ordered[["unit", "cycle", "predicted_rul_cycles"]].copy()
+    service.register_uploaded_dataset(
+        dataset_id,
+        clean_name,
+        ordered[RAW_COLUMNS].copy(),
+        history,
+        response,
+    )
+    return response

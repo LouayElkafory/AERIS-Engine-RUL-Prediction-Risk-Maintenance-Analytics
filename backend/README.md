@@ -1,43 +1,37 @@
 # Local FD001 API
 
-The API loads the fitted model artifact exported by the RUL presentation notebook. It does not execute the notebook or train a model while serving predictions. The artifact includes the fitted model (including its `StandardScaler`), selected feature order, Phase 2 sensor scaling metadata, baseline cycles, cap, and model version. The notebook and API both call the shared causal feature builder in `backend/app/ml/pipeline.py`, so inference features have one source. No official test RUL labels are used as planning inputs.
+FastAPI serves the fitted XGBoost artifact exported by the presentation notebook. It uses `backend/app/ml/pipeline.py` for the shared causal feature builder and does not train during prediction requests.
 
-## Prerequisites and run
+## Start
 
-Run `run_project.ps1` from the repository root to install notebook dependencies, create processed files, train the selected model, and export the artifact. Then install API dependencies and launch the service from the root:
+From the repository root, `run_project.ps1` prepares dependencies, regenerates evaluation exports, builds the UI, and starts the dashboard and API. For an intentional retrain, run `run_project.ps1 -Retrain`.
 
-```powershell
-& .\.venv\Scripts\python.exe -m pip install -r backend\requirements.txt
-& .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
-```
+The API listens on `http://127.0.0.1:8000`. Check `/api/v1/health` or `/docs`. Backend root, model path, and CORS origins can be set with `CMAPSS_PROJECT_ROOT`, `CMAPSS_MODEL_PATH`, and `CMAPSS_CORS_ORIGINS`.
 
-The API loads the already trained artifact once at startup. Check `http://127.0.0.1:8000/api/v1/health` and the interactive schema at `http://127.0.0.1:8000/docs`.
+## Dataset separation
 
-In another terminal, start the dashboard from `frontend/`:
+The official FD001 test inputs contain 100 engines. With seed 42, 20 engine IDs are reserved for the upload test sample and excluded from the default Fleet, cost, and labeled model-evaluation cohort. The remaining 80 engines form the default cohort. The reserved sample engine IDs and split are in `tests/fixtures/input_cases/reserved_engine_split.json`.
 
-```powershell
-Copy-Item .env.example .env.local
-npm install
-npm run dev
-```
-
-`VITE_API_BASE_URL` in `frontend/.env.local` controls the API base URL and defaults to `http://localhost:8000/api/v1`. Backend project root, model artifact path, and allowed dev origins can be configured with `CMAPSS_PROJECT_ROOT`, `CMAPSS_MODEL_PATH`, and `CMAPSS_CORS_ORIGINS`.
+Uploaded datasets are held in API process memory, with up to 10 recent uploads cached. The returned `dataset_id` selects the same uploaded predictions for Fleet, Engine Details, and Cost Comparison. An API restart expires these IDs. Uploaded sensor files do not include official RUL labels; evaluation mode returns no label for them, and the Model Performance endpoint remains on the independent labeled 80-engine cohort.
 
 ## Endpoints
 
 - `GET /api/v1/health`
-- `GET /api/v1/fleet`
-- `GET /api/v1/engines/{engine_id}?mode=planning|evaluation`
-- `POST /api/v1/cost-scenarios`
-- `GET /api/v1/model/performance`
-- `GET /api/v1/model/performance/export`
+- `GET /api/v1/fleet?dataset_id=...` — omit the ID to use the default 80-engine cohort.
+- `GET /api/v1/engines/{engine_id}?dataset_id=...`
+- `POST /api/v1/cost-scenarios?dataset_id=...`
+- `GET /api/v1/model/performance` and `/api/v1/model/performance/export` — always the labeled 80-engine cohort.
+- `GET /api/v1/test-cases/sample` — download the reserved 20-engine inputs without labels.
+- `POST /api/v1/test-cases/predict` — predict from a raw UTF-8 CSV/TXT body; response includes `dataset_id`.
+- `GET /api/v1/test-cases/{dataset_id}` — restore an active upload after a page refresh.
 
-Evaluation labels are returned only for explicit `mode=evaluation` or evaluation endpoints. Scenario event counts use the real model outputs with the submitted assumptions; they are hypothetical deterministic heuristics for a 100-engine benchmark cohort, not operational estimates or failure probabilities. SHAP explanations remain unavailable.
+Upload rows use `unit`, `cycle`, `op1`, `op2`, `op3`, and `s1` through `s21`. The header is optional. The API enforces UTF-8, 5 MiB, 60,000 rows, 200 engines, numeric cells, whole-number engine/cycle IDs, unique unit-cycle pairs, and the trained feature contract.
 
-## Retraining and replacing the model
+## Reproducible model workflow
 
-1. Update the training/model choices in `CMAPSS_FD001_03_1_RUL_Regression_PRESENTATION.ipynb` while keeping the output RUL in cycles and the artifact's feature/preprocessing metadata complete.
-2. Run `run_project.ps1` from the repository root to regenerate preprocessing outputs, train the model with the notebook's engine-grouped CV, and export the fitted artifact to `backend/artifacts/FD001_reg31_xgb.joblib`. If preprocessing is unchanged, executing the presentation notebook alone also refreshes the artifact.
-3. Restart the API. It loads the new artifact once at startup; the frontend can keep using the same response contract and does not need a rebuild. To load a different artifact file, set `CMAPSS_MODEL_PATH` before starting Uvicorn.
+1. Install the pinned notebook packages from `requirements-notebooks.txt`.
+2. `run_project.ps1 -Retrain` rebuilds training/validation feature snapshots from the preprocessing metadata embedded in the current artifact, then executes the presentation model notebook. This preserves the feature contract; the separate cleaned Phase 2 research notebook currently produces a different feature selection and is not part of the API training path.
+3. `backend/scripts/export_runtime_artifacts.py` regenerates the selected-artifact evaluation CSV, per-engine predictions, split manifest, and upload-sample file. The API and saved metrics then use the same model artifact and 80-engine split.
+4. Restart the API to load a newly exported artifact.
 
-Tests use the real exported artifact and FD001 files. Run the notebook workflow first, then run `.venv\Scripts\python.exe -m pytest -q tests\backend\test_api.py` from the repository root.
+Run backend checks from the repository root with `.venv\Scripts\python.exe -m pytest -q tests\backend\test_api.py`.

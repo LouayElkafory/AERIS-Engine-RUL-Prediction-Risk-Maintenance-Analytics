@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -14,13 +15,15 @@ from backend.app.schemas import CostScenarioRequest
 
 SUBSET = "FD001"
 PREDICTION_CAP = 125
+TEST_CASE_ENGINE_COUNT = 20
+TEST_CASE_SPLIT_SEED = 42
 EARLY_PENALTY_SCALE = 13
 LATE_PENALTY_SCALE = 10
 RAW_COLUMNS = ["unit", "cycle", "op1", "op2", "op3"] + [f"s{i}" for i in range(1, 22)]
 LIMITATIONS = [
     "FD001 is simulated benchmark data, not live aircraft telemetry.",
     "One operating condition and one fault mode.",
-    "Only the 100-engine official test set is evaluated.",
+    "The seed-fixed 20-engine upload sample is held out; model evaluation uses the remaining 80 official test engines.",
     "The model predicts RUL, not failure probability.",
     "Predictions are capped at 125 cycles; early-life estimates are limited by the target cap.",
     "No calibrated confidence intervals are available.",
@@ -102,6 +105,9 @@ class CmapssService:
         self.prediction_history: dict[int, np.ndarray] = {}
         self.test_engines: pd.DataFrame | None = None
         self.official_rul: dict[int, int] = {}
+        self.reserved_test_case_units: list[int] = []
+        self.test_case_sample: pd.DataFrame | None = None
+        self.uploaded_datasets: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.kept_sensors: list[str] = []
         self.validation_info = ""
 
@@ -146,13 +152,25 @@ class CmapssService:
         raw_test = pd.read_csv(paths["raw test sensors"], sep=r"\s+", header=None, names=RAW_COLUMNS)
         if raw_test.isna().any().any() or raw_test.duplicated(["unit", "cycle"]).any():
             raise DataUnavailableError("The raw FD001 test sensor file contains missing or duplicate observations.")
-        feature_history = build_model_features(raw_test, self.features, preprocess_config)
 
         raw_rul = pd.read_csv(paths["official test RUL"], header=None).iloc[:, 0].to_numpy(dtype=int)
-        test_units = np.sort(raw_test["unit"].unique().astype(int))
-        if len(raw_rul) != len(test_units) or not np.array_equal(test_units, np.arange(1, len(test_units) + 1)):
+        all_test_units = np.sort(raw_test["unit"].unique().astype(int))
+        if len(raw_rul) != len(all_test_units) or not np.array_equal(all_test_units, np.arange(1, len(all_test_units) + 1)):
             raise DataUnavailableError("Official test RUL labels are not aligned with the sorted FD001 test engines.")
 
+        if len(all_test_units) <= TEST_CASE_ENGINE_COUNT:
+            raise DataUnavailableError("The FD001 test set must contain more than 20 engines to reserve the upload sample.")
+        reserved = np.sort(
+            np.random.default_rng(TEST_CASE_SPLIT_SEED).choice(
+                all_test_units,
+                size=TEST_CASE_ENGINE_COUNT,
+                replace=False,
+            ).astype(int)
+        )
+        evaluation_units = np.setdiff1d(all_test_units, reserved, assume_unique=True)
+        sample_raw = raw_test[raw_test["unit"].isin(reserved)].sort_values(["unit", "cycle"]).reset_index(drop=True)
+        evaluation_raw = raw_test[raw_test["unit"].isin(evaluation_units)].sort_values(["unit", "cycle"]).reset_index(drop=True)
+        feature_history = build_model_features(evaluation_raw, self.features, preprocess_config)
         all_predictions = predict_rul(self.model, feature_history, self.features, self.prediction_cap)
         feature_history = feature_history.copy()
         feature_history["predicted_rul_cycles"] = all_predictions.astype(float)
@@ -163,15 +181,23 @@ class CmapssService:
             .sort_values("unit")
             .reset_index(drop=True)
         )
-        self.raw_test = raw_test.sort_values(["unit", "cycle"]).reset_index(drop=True)
+        self.raw_test = evaluation_raw
         self.feature_history = feature_history
         self.prediction_history = {
             int(unit): group["predicted_rul_cycles"].to_numpy(dtype=float)
             for unit, group in feature_history.groupby("unit", sort=True)
         }
         self.test_engines = latest[["unit", "cycle", "predicted_rul_cycles"]].copy()
-        self.official_rul = {int(unit): int(rul) for unit, rul in zip(test_units, raw_rul, strict=True)}
-        self.validation_info = f"Loaded model artifact {self.model_version}; preprocessing metadata came from the notebook export."
+        self.official_rul = {
+            int(unit): int(raw_rul[int(unit) - 1])
+            for unit in evaluation_units
+        }
+        self.reserved_test_case_units = reserved.tolist()
+        self.test_case_sample = sample_raw
+        self.validation_info = (
+            f"Loaded model artifact {self.model_version}; seed {TEST_CASE_SPLIT_SEED} reserves "
+            f"{TEST_CASE_ENGINE_COUNT} official test engines for upload testing and evaluates the remaining {len(evaluation_units)}."
+        )
 
     def health(self, detail: str | None = None) -> dict[str, Any]:
         engine_count = len(self.test_engines) if self.test_engines is not None else 0
@@ -182,6 +208,8 @@ class CmapssService:
             "model_version": self.model_version,
             "model_ready": self.ready,
             "engine_count": engine_count,
+            "reserved_upload_engine_count": len(self.reserved_test_case_units),
+            "reserved_upload_engine_ids": [f"ENG-{unit:03d}" for unit in self.reserved_test_case_units],
             "feature_count": len(self.features),
             "detail": detail,
         }
@@ -190,6 +218,46 @@ class CmapssService:
         if self.model is None or self.test_engines is None or self.raw_test is None or self.feature_history is None:
             raise DataUnavailableError("The model service is not ready. Check /api/v1/health and run the notebook workflow if data is missing.")
         return self.model, self.test_engines, self.raw_test
+
+    def register_uploaded_dataset(
+        self,
+        dataset_id: str,
+        dataset_name: str,
+        raw: pd.DataFrame,
+        feature_history: pd.DataFrame,
+        response: dict[str, Any],
+    ) -> None:
+        engines = (
+            feature_history.sort_values(["unit", "cycle"])
+            .groupby("unit", sort=False)
+            .tail(1)[["unit", "cycle", "predicted_rul_cycles"]]
+            .sort_values("unit")
+            .reset_index(drop=True)
+        )
+        self.uploaded_datasets[dataset_id] = {
+            "dataset_name": dataset_name,
+            "raw": raw.reset_index(drop=True),
+            "feature_history": feature_history.reset_index(drop=True),
+            "engines": engines,
+            "response": response,
+        }
+        self.uploaded_datasets.move_to_end(dataset_id)
+        while len(self.uploaded_datasets) > 10:
+            self.uploaded_datasets.popitem(last=False)
+
+    def get_uploaded_dataset(self, dataset_id: str) -> dict[str, Any]:
+        try:
+            return self.uploaded_datasets[dataset_id]
+        except KeyError as error:
+            raise KeyError("The uploaded dataset expired or is no longer available. Upload it again to continue.") from error
+
+    def get_uploaded_prediction(self, dataset_id: str) -> dict[str, Any]:
+        return self.get_uploaded_dataset(dataset_id)["response"]
+
+    def export_test_case_sample_csv(self) -> str:
+        if self.test_case_sample is None:
+            raise DataUnavailableError("The reserved 20-engine test sample is not available.")
+        return self.test_case_sample[RAW_COLUMNS].to_csv(index=False, float_format="%.8g")
 
     def _summary(self, row: pd.Series, critical: int, attention: int) -> dict[str, Any]:
         prediction = float(row["predicted_rul_cycles"])
@@ -212,8 +280,12 @@ class CmapssService:
         page: int,
         page_size: int,
         sort: str,
+        dataset_id: str | None = None,
     ) -> dict[str, Any]:
-        _, engines, _ = self._require_ready()
+        if dataset_id:
+            engines = self.get_uploaded_dataset(dataset_id)["engines"]
+        else:
+            _, engines, _ = self._require_ready()
         if critical_max_cycles >= attention_max_cycles:
             raise ValueError("attention_max_cycles must be greater than critical_max_cycles.")
         frame = engines.copy()
@@ -263,8 +335,16 @@ class CmapssService:
         mode: str,
         critical_threshold: int = 15,
         attention_threshold: int = 30,
+        dataset_id: str | None = None,
     ) -> dict[str, Any]:
-        _, engines, raw = self._require_ready()
+        uploaded = self.get_uploaded_dataset(dataset_id) if dataset_id else None
+        if uploaded:
+            engines = uploaded["engines"]
+            raw = uploaded["raw"]
+            feature_history = uploaded["feature_history"]
+        else:
+            _, engines, raw = self._require_ready()
+            feature_history = self.feature_history
         normalized = engine_id.strip().upper()
         match = re.fullmatch(r"ENG-(\d{1,3})", normalized)
         if not match:
@@ -272,16 +352,17 @@ class CmapssService:
         unit = int(match.group(1))
         engine = engines[engines["unit"] == unit]
         if engine.empty:
-            raise KeyError(f"Engine {normalized} is not in the FD001 official test set.")
+            cohort = "the active uploaded dataset" if uploaded else "the default 80-engine evaluation cohort; reserved IDs are for the upload test case"
+            raise KeyError(f"Engine {normalized} is not in {cohort}.")
         row = engine.iloc[0]
         prediction = float(row["predicted_rul_cycles"])
         priority = _priority(prediction, critical_threshold, attention_threshold)
         sensor_rows = raw[raw["unit"] == unit]
-        history_rows = self.feature_history[self.feature_history["unit"] == unit].sort_values("cycle")
-        actual = self.official_rul[unit] if mode == "evaluation" else None
+        history_rows = feature_history[feature_history["unit"] == unit].sort_values("cycle")
+        actual = self.official_rul[unit] if mode == "evaluation" and uploaded is None else None
         return {
             **self._summary(row, critical_threshold, attention_threshold),
-            "dataset": "NASA C-MAPSS FD001",
+            "dataset": uploaded["dataset_name"] if uploaded else "NASA C-MAPSS FD001 evaluation cohort (80 engines)",
             "official_rul_cycles": actual,
             "rul_history": [
                 {"cycle": int(point.cycle), "predicted_rul_cycles": float(point.predicted_rul_cycles)}
@@ -360,7 +441,7 @@ class CmapssService:
             for unit, actual_value, predicted_value, error in zip(units, actual, predicted, residual, strict=True)
         ]
         return {
-            "split": "FD001 official test · evaluation only",
+            "split": "FD001 held-out 80 engines · 20 reserved for upload testing",
             "engine_count": len(points),
             "mae_cycles": float(overall["mae"]),
             "rmse_cycles": float(overall["rmse"]),
@@ -380,8 +461,18 @@ class CmapssService:
         frame["absolute_error_cycles"] = (frame["predicted_rul_cycles"] - frame["actual_rul_cycles"]).abs()
         return frame.to_csv(index=False, float_format="%.6f")
 
-    def calculate_cost_scenario(self, request: CostScenarioRequest) -> dict[str, Any]:
-        _, engines, _ = self._require_ready()
+    def calculate_cost_scenario(
+        self,
+        request: CostScenarioRequest,
+        dataset_id: str | None = None,
+    ) -> dict[str, Any]:
+        if dataset_id:
+            uploaded = self.get_uploaded_dataset(dataset_id)
+            engines = uploaded["engines"]
+            dataset_name = uploaded["dataset_name"]
+        else:
+            _, engines, _ = self._require_ready()
+            dataset_name = "NASA C-MAPSS FD001 evaluation cohort (80 engines)"
         horizon = request.scenario_horizon_cycles
         threshold = request.attention_threshold_cycles
         interval = request.fixed_interval_cycles
@@ -455,6 +546,8 @@ class CmapssService:
         return {
             "status": "available",
             "assumptions": request.model_dump(),
+            "engine_count": len(engines),
+            "dataset_name": dataset_name,
             "strategies": strategies,
             "savings_vs_run_to_failure_usd": float(run_total - model_total),
             "provenance": "scenario_assumption",

@@ -6,11 +6,12 @@ import { Icon } from '../components/Icon'
 import { DataLabel, MetricCard, PageHeading, Panel, ResearchBanner, StateNotice } from '../components/Ui'
 import { useApiResource, type ResourceState } from '../hooks/useApiResource'
 import type { ModelPerformance } from '../types/api'
+import { useActiveDataset } from '../state/ActiveDatasetContext'
 
 const limitations = [
   'FD001 is simulated benchmark data, not live aircraft telemetry.',
   'One operating condition and one fault mode.',
-  'Only the 100-engine official test set is evaluated.',
+  'Twenty seed-selected official test engines are reserved for upload testing; the remaining 80 engines are evaluated.',
   'The model predicts RUL, not failure probability.',
   'Predictions are capped at 125 cycles; early-life estimates are limited by the target cap.',
   'No calibrated confidence intervals are available.',
@@ -21,6 +22,7 @@ const limitations = [
 ]
 
 export function ModelPerformancePage() {
+  const { activeDataset } = useActiveDataset()
   const { state, retry } = useApiResource('model-performance', (signal) => getModelPerformance(signal))
   const data = state.status === 'ready' ? state.data : null
   const [exporting, setExporting] = useState(false)
@@ -44,8 +46,9 @@ export function ModelPerformancePage() {
 
   return (
     <div className="page-stack">
-      <PageHeading title="Model Performance & Data Context" description="Evaluation of the XGBoost RUL regression model on the NASA C-MAPSS FD001 test set." action={<><button className="button button--secondary" type="button" onClick={exportMetrics} disabled={exporting}><Icon name="download" size={15} />{exporting ? 'Preparing…' : 'Export Metrics'}</button><Link className="text-link back-link" to="/fleet">Back to Fleet</Link></>} />
+      <PageHeading title="Model Performance & Data Context" description="Evaluation of the XGBoost RUL regression model on 80 FD001 engines. Twenty separate engines are reserved for upload-flow testing." action={<><button className="button button--secondary" type="button" onClick={exportMetrics} disabled={exporting}><Icon name="download" size={15} />{exporting ? 'Preparing…' : 'Export Metrics'}</button><Link className="text-link back-link" to="/fleet">Back to Fleet</Link></>} />
       <ResearchBanner />
+      {activeDataset && <div className="assumption-banner"><DataLabel type="evaluation" /><span>The active upload is used in Fleet Overview, Engine Details, and Cost Comparison. Model metrics stay on the separate 80-engine labeled evaluation cohort because uploaded files do not provide official RUL labels.</span></div>}
 
       <section className="metric-grid metric-grid--four" aria-label="Model evaluation metrics">
         <MetricCard label="MAE" value={data?.mae_cycles ?? null} unit="cycles" helper="Average absolute error" provenance="evaluation" helpText="Mean absolute error: the average absolute difference between predicted and official RUL, measured in cycles." />

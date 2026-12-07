@@ -68,6 +68,8 @@ export interface CostStrategy {
 export interface CostScenarioResponse {
   status: 'available' | 'pending' | 'unavailable'
   assumptions: CostScenarioRequest
+  engine_count: number
+  dataset_name: string
   strategies: CostStrategy[]
   savings_vs_run_to_failure_usd: number | null
   provenance: 'scenario_assumption'

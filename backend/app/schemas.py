@@ -92,6 +92,8 @@ class CostStrategy(BaseModel):
 class CostScenarioResponse(BaseModel):
     status: Literal["available", "pending", "unavailable"]
     assumptions: CostScenarioRequest
+    engine_count: int
+    dataset_name: str
     strategies: list[CostStrategy]
     savings_vs_run_to_failure_usd: float | None
     provenance: Literal["scenario_assumption"]
@@ -135,5 +137,7 @@ class HealthResponse(BaseModel):
     model_version: str | None
     model_ready: bool
     engine_count: int
+    reserved_upload_engine_count: int
+    reserved_upload_engine_ids: list[str]
     feature_count: int
     detail: str | None = None

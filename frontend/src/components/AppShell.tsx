@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { NavLink, Outlet, useLocation } from 'react-router'
 import { Icon, type IconName } from './Icon'
+import { useActiveDataset } from '../state/ActiveDatasetContext'
 
 const navItems: Array<{ to: string; label: string; icon: IconName; match?: boolean }> = [
   { to: '/fleet', label: 'Fleet Overview', icon: 'grid' },
@@ -15,6 +16,7 @@ export function AppShell() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [notificationsOpen, setNotificationsOpen] = useState(false)
   const location = useLocation()
+  const { activeDataset, clearActiveDataset } = useActiveDataset()
 
   const pageName = location.pathname.startsWith('/engines') ? 'Engine Details' :
     location.pathname.startsWith('/costs') ? 'Maintenance Cost Comparison' :
@@ -44,6 +46,9 @@ export function AppShell() {
           <NavLink className="mobile-brand" to="/fleet" aria-label="Aeris home">AERIS</NavLink>
           <div className="breadcrumbs"><span>Workspace</span><span className="crumb-slash">/</span><strong>Remaining useful life analysis &amp; maintenance planning</strong></div>
           <div className="topbar-actions">
+            {activeDataset && <button type="button" onClick={clearActiveDataset} title="Return Fleet, Engine, and Cost pages to the 80-engine evaluation cohort" style={{ border: '1px solid #c7d8d0', borderRadius: 999, background: '#edf6f1', color: '#294038', padding: '6px 10px', fontSize: 11, cursor: 'pointer', maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Active upload: {activeDataset.datasetName} · {activeDataset.engineCount} engines · × Clear
+            </button>}
             <div className="notification-wrap">
               <button className={`icon-button${notificationsOpen ? ' icon-button--active' : ''}`} type="button" aria-label="Notifications" aria-expanded={notificationsOpen} onClick={() => setNotificationsOpen((value) => !value)}><Icon name="bell" size={18} /></button>
               {notificationsOpen && <div className="notification-popover"><strong>Notifications</strong><span>No notifications are available.</span></div>}

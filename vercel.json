@@ -3,16 +3,11 @@
   "installCommand": "npm --prefix frontend ci",
   "buildCommand": "npm --prefix frontend run build",
   "outputDirectory": "frontend/dist",
-  "functions": {
-    "api/v1/[...path].py": {
-      "includeFiles": "{data/**,backend/artifacts/**}",
-      "excludeFiles": "{tests/**,docs/**,design/**,output/**,.codex-aeris-guide-build/**,*.ipynb,executed/**,frontend/src/**,frontend/node_modules/**,frontend/package-lock.json,frontend/package.json}"
-    }
-  },
   "rewrites": [
-    { "source": "/fleet", "destination": "/index.html" },
-    { "source": "/engines/:engineId", "destination": "/index.html" },
-    { "source": "/costs", "destination": "/index.html" },
-    { "source": "/model", "destination": "/index.html" }
+    {
+      "source": "/api/v1/:path*",
+      "destination": "https://aeris-fd001-rul-api.onrender.com/api/v1/:path*"
+    },
+    { "source": "/:path*", "destination": "/index.html" }
   ]
 }

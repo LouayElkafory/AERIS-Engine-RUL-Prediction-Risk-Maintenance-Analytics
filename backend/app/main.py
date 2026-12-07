@@ -62,7 +62,7 @@ app.add_middleware(
     allow_origins=origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Accept", "Content-Type"],
+    allow_headers=["Accept", "Content-Type", "X-Upload-Filename"],
 )
 
 
@@ -93,18 +93,23 @@ def fleet(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=6, ge=1, le=100),
     sort: Literal["predicted_rul_asc", "current_cycle_asc", "engine_id_asc"] = "predicted_rul_asc",
+    dataset_id: str | None = Query(default=None, max_length=32),
 ) -> dict:
     if critical_max_cycles >= attention_max_cycles:
         raise HTTPException(status_code=422, detail="attention_max_cycles must be greater than critical_max_cycles.")
-    return _service(request).get_fleet(
-        critical_max_cycles,
-        attention_max_cycles,
-        search,
-        priority,
-        page,
-        page_size,
-        sort,
-    )
+    try:
+        return _service(request).get_fleet(
+            critical_max_cycles,
+            attention_max_cycles,
+            search,
+            priority,
+            page,
+            page_size,
+            sort,
+            dataset_id,
+        )
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error).strip("'")) from error
 
 
 @app.get("/api/v1/engines/{engine_id}", response_model=EngineDetails, tags=["engines"])
@@ -114,18 +119,26 @@ def engine(
     mode: Literal["planning", "evaluation"] = "planning",
     critical_max_cycles: int = Query(default=15, ge=1, le=124),
     attention_max_cycles: int = Query(default=30, ge=2, le=125),
+    dataset_id: str | None = Query(default=None, max_length=32),
 ) -> dict:
     if critical_max_cycles >= attention_max_cycles:
         raise HTTPException(status_code=422, detail="attention_max_cycles must be greater than critical_max_cycles.")
     try:
-        return _service(request).get_engine(engine_id, mode, critical_max_cycles, attention_max_cycles)
+        return _service(request).get_engine(engine_id, mode, critical_max_cycles, attention_max_cycles, dataset_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error).strip("'")) from error
 
 
 @app.post("/api/v1/cost-scenarios", response_model=CostScenarioResponse, tags=["scenarios"])
-def cost_scenario(body: CostScenarioRequest, request: Request) -> dict:
-    return _service(request).calculate_cost_scenario(body)
+def cost_scenario(
+    body: CostScenarioRequest,
+    request: Request,
+    dataset_id: str | None = Query(default=None, max_length=32),
+) -> dict:
+    try:
+        return _service(request).calculate_cost_scenario(body, dataset_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error).strip("'")) from error
 
 
 @app.get("/api/v1/model/performance", response_model=ModelPerformance, tags=["evaluation"])
@@ -165,9 +178,36 @@ async def predict_test_case(
         raise HTTPException(status_code=422, detail="The file must be a UTF-8 text file.") from error
 
     try:
-        return predict_uploaded_test_case(service, text, critical_max_cycles, attention_max_cycles)
+        return predict_uploaded_test_case(
+            service,
+            text,
+            critical_max_cycles,
+            attention_max_cycles,
+            request.headers.get("x-upload-filename"),
+        )
     except UploadValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.get("/api/v1/test-cases/sample", tags=["test-cases"])
+def test_case_sample(request: Request) -> Response:
+    try:
+        content = _service(request).export_test_case_sample_csv()
+    except DataUnavailableError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="fd001-reserved-20-engine-test-case.csv"'},
+    )
+
+
+@app.get("/api/v1/test-cases/{dataset_id}", tags=["test-cases"])
+def uploaded_test_case(dataset_id: str, request: Request) -> dict:
+    try:
+        return _service(request).get_uploaded_prediction(dataset_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error).strip("'")) from error
 
 
 # Keep this last: it serves the built frontend (Docker deployment) and must not shadow /api routes.

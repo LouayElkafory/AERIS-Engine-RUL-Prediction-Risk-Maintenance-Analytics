@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { getEngine } from '../api/client'
@@ -7,10 +7,12 @@ import { DataLabel, MetricCard, PageHeading, Panel, StateNotice } from '../compo
 import { useApiResource, type ResourceState } from '../hooks/useApiResource'
 import type { EngineDetails } from '../types/api'
 import { RiskBadge } from './FleetPage'
+import { useActiveDataset } from '../state/ActiveDatasetContext'
 
 const sensorColors = ['#087f8c', '#7189a5', '#dc9367', '#7b6ba8', '#4e9278']
 
 export function EngineDetailsPage() {
+  const { activeDataset } = useActiveDataset()
   const { engineId: routeId } = useParams()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -27,8 +29,12 @@ export function EngineDetailsPage() {
   const [normalized, setNormalized] = useState(true)
   const [selectedSensors, setSelectedSensors] = useState<string[]>([])
 
-  const key = engineId ? `${engineId}:${mode}:${criticalThreshold}:${attentionThreshold}` : 'engine-unselected'
-  const { state, retry } = useApiResource<EngineDetails | null>(key, (signal) => engineId ? getEngine(engineId, mode, signal, criticalThreshold, attentionThreshold) : Promise.resolve(null))
+  useEffect(() => {
+    if (activeDataset) setMode('planning')
+  }, [activeDataset?.datasetId])
+
+  const key = engineId ? `${engineId}:${mode}:${criticalThreshold}:${attentionThreshold}:${activeDataset?.datasetId ?? ''}` : 'engine-unselected'
+  const { state, retry } = useApiResource<EngineDetails | null>(key, (signal) => engineId ? getEngine(engineId, mode, signal, criticalThreshold, attentionThreshold, activeDataset?.datasetId) : Promise.resolve(null))
   const details = state.status === 'ready' ? state.data : null
 
   function openEngine(event: FormEvent<HTMLFormElement>) {
@@ -95,7 +101,7 @@ export function EngineDetailsPage() {
           <div className="engine-meta"><span>Last observed cycle <strong>{details?.current_cycle ?? '—'}</strong></span><span>Dataset <strong>{details?.dataset ?? 'NASA C-MAPSS FD001'}</strong></span><span>Prediction availability <DataLabel type={details?.prediction_status === 'available' ? 'model' : 'pending'} /></span></div>
           <div className="mode-switch" role="group" aria-label="Analysis mode">
             <button className={mode === 'planning' ? 'is-active' : ''} type="button" onClick={() => setMode('planning')}>Planning mode</button>
-            <button className={mode === 'evaluation' ? 'is-active' : ''} type="button" onClick={() => setMode('evaluation')}>Evaluation mode</button>
+            <button className={mode === 'evaluation' ? 'is-active' : ''} type="button" disabled={Boolean(activeDataset)} title={activeDataset ? 'Uploaded files have no official RUL labels.' : undefined} onClick={() => setMode('evaluation')}>Evaluation mode</button>
           </div>
         </section>
         {engineInputError && <p className="field-error" role="alert">{engineInputError}</p>}

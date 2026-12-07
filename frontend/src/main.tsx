@@ -4,11 +4,14 @@ import { BrowserRouter } from 'react-router'
 import './index.css'
 import './App.css'
 import App from './App'
+import { ActiveDatasetProvider } from './state/ActiveDatasetContext'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
-      <App />
+      <ActiveDatasetProvider>
+        <App />
+      </ActiveDatasetProvider>
     </BrowserRouter>
   </StrictMode>,
 )

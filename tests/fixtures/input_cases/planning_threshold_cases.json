@@ -1,0 +1,62 @@
+[
+  {
+    "case": "default_valid",
+    "critical_max_cycles": 15,
+    "attention_max_cycles": 30,
+    "expected_http_status": 200
+  },
+  {
+    "case": "minimum_valid",
+    "critical_max_cycles": 1,
+    "attention_max_cycles": 2,
+    "expected_http_status": 200
+  },
+  {
+    "case": "maximum_valid",
+    "critical_max_cycles": 124,
+    "attention_max_cycles": 125,
+    "expected_http_status": 200
+  },
+  {
+    "case": "critical_below_minimum",
+    "critical_max_cycles": 0,
+    "attention_max_cycles": 30,
+    "expected_http_status": 422
+  },
+  {
+    "case": "critical_above_maximum",
+    "critical_max_cycles": 125,
+    "attention_max_cycles": 126,
+    "expected_http_status": 422
+  },
+  {
+    "case": "attention_below_minimum",
+    "critical_max_cycles": 1,
+    "attention_max_cycles": 1,
+    "expected_http_status": 422
+  },
+  {
+    "case": "attention_above_maximum",
+    "critical_max_cycles": 124,
+    "attention_max_cycles": 126,
+    "expected_http_status": 422
+  },
+  {
+    "case": "equal_thresholds",
+    "critical_max_cycles": 15,
+    "attention_max_cycles": 15,
+    "expected_http_status": 422
+  },
+  {
+    "case": "reversed_thresholds",
+    "critical_max_cycles": 30,
+    "attention_max_cycles": 15,
+    "expected_http_status": 422
+  },
+  {
+    "case": "fractional_threshold",
+    "critical_max_cycles": 15.5,
+    "attention_max_cycles": 30,
+    "expected_http_status": 422
+  }
+]

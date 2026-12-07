@@ -91,7 +91,7 @@ export interface FleetQuery {
   sort: string
 }
 
-export function getFleet(query: FleetQuery, signal?: AbortSignal): Promise<FleetResponse> {
+export function getFleet(query: FleetQuery, signal?: AbortSignal, datasetId?: string): Promise<FleetResponse> {
   const suffix = queryString({
     critical_max_cycles: query.criticalMaxCycles,
     attention_max_cycles: query.attentionMaxCycles,
@@ -100,6 +100,7 @@ export function getFleet(query: FleetQuery, signal?: AbortSignal): Promise<Fleet
     page: query.page,
     page_size: query.pageSize,
     sort: query.sort,
+    dataset_id: datasetId,
   })
   return request<FleetResponse>(`/fleet${suffix}`, { signal })
 }
@@ -110,16 +111,18 @@ export function getEngine(
   signal?: AbortSignal,
   criticalMaxCycles = 15,
   attentionMaxCycles = 30,
+  datasetId?: string,
 ) {
   return request<EngineDetails>(`/engines/${encodeURIComponent(engineId)}${queryString({
     mode,
     critical_max_cycles: criticalMaxCycles,
     attention_max_cycles: attentionMaxCycles,
+    dataset_id: datasetId,
   })}`, { signal })
 }
 
-export function postCostScenario(body: CostScenarioRequest, signal?: AbortSignal) {
-  return request<CostScenarioResponse>('/cost-scenarios', {
+export function postCostScenario(body: CostScenarioRequest, signal?: AbortSignal, datasetId?: string) {
+  return request<CostScenarioResponse>(`/cost-scenarios${queryString({ dataset_id: datasetId })}`, {
     method: 'POST',
     body: JSON.stringify(body),
     signal,
@@ -169,11 +172,12 @@ export interface UploadedEngine {
   priority: 'critical' | 'attention' | 'healthy'
   suggested_next_step: string
   prediction_status: string
-  rul_history: { cycle: number; predicted_rul_cycles: number }[]
 }
 
 export interface UploadPredictionResponse {
   status: string
+  dataset_id: string
+  dataset_name: string
   engine_count: number
   row_count: number
   critical_max_cycles: number
@@ -198,8 +202,35 @@ export async function postTestCaseFile(
     {
       method: 'POST',
       body: text,
-      headers: { 'Content-Type': 'text/plain' },
+      headers: { 'Content-Type': 'text/plain', 'X-Upload-Filename': file.name },
       signal,
     },
   )
+}
+
+export function getUploadedTestCase(datasetId: string, signal?: AbortSignal) {
+  return request<UploadPredictionResponse>(`/test-cases/${encodeURIComponent(datasetId)}`, { signal })
+}
+
+export async function downloadReservedTestCaseSample(): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}/test-cases/sample`, { headers: { Accept: 'text/csv' } })
+  } catch {
+    throw new ApiError(`Could not reach the API at ${API_BASE}. Start the backend or update VITE_API_BASE_URL.`)
+  }
+  if (!response.ok) {
+    let detail: unknown
+    try { detail = await response.json() } catch { /* The server may return a non-JSON error body. */ }
+    throw new ApiError(apiErrorMessage(detail, `Test sample download failed with ${response.status} ${response.statusText}.`), response.status, detail)
+  }
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = 'fd001-reserved-20-engine-test-case.csv'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
 }
