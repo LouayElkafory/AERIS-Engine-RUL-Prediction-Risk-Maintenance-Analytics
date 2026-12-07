@@ -6,7 +6,7 @@
   "rewrites": [
     {
       "source": "/api/v1/:path*",
-      "destination": "https://aeris-fd001-rul-api.onrender.com/api/v1/:path*"
+      "destination": "https://aeris-engine-rul-prediction-risk-maintenance-ana-production.up.railway.app/api/v1/:path*"
     },
     { "source": "/:path*", "destination": "/index.html" }
   ]
