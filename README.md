@@ -331,10 +331,8 @@ Then visit <http://127.0.0.1:7860>. To use a custom container port, pass a `PORT
 - FD001 is simulated benchmark data with one operating condition and one fault mode; these results do not establish performance on other subsets or live fleets.
 - RUL is a point estimate capped at 125 cycles. No calibrated uncertainty intervals or failure probabilities are available.
 - Critical and attention bands are configurable planning thresholds, not validated safety limits.
-- Engine Details does not show SHAP feature attribution; no explanation artifact is produced by the current model workflow.
 - Cost comparisons are assumption-based and are not verified savings or maintenance recommendations.
 - Feature selection was not nested inside cross-validation, so validation-based selection may be optimistic.
-- Uploaded datasets live in backend process memory and are not shared across multiple service instances.
 
 ## References
 
