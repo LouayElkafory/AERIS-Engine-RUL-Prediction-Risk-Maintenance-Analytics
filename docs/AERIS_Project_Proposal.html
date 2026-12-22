@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AERIS Project Proposal</title>
+<style>
+@page { size: A4; margin: 17mm 19mm; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 11.5pt/1.48 "Segoe UI", Arial, sans-serif; color: #203248; }
+.page { break-after: page; }
+.page:last-child { break-after: auto; }
+.kicker { color: #087c80; font-size: 10pt; font-weight: 700; letter-spacing: 1.8px; text-transform: uppercase; }
+h1 { font-size: 30pt; line-height: 1.12; margin: 12pt 0 5pt; color: #102a43; }
+h2 { font-size: 19pt; color: #102a43; margin: 17pt 0 5pt; }
+h3 { font-size: 13pt; margin: 11pt 0 3pt; color: #087c80; }
+p { margin: 5pt 0 9pt; }
+.lead { font-size: 15pt; color: #42627b; }
+.rule { border-top: 3px solid #087c80; margin: 13pt 0; }
+.note { background: #eaf5f4; border-left: 3px solid #087c80; padding: 9pt 12pt; }
+table { width: 100%; border-collapse: collapse; font-size: 10.5pt; margin: 8pt 0; }
+th { background: #173b54; color: white; text-align: left; padding: 7pt; }
+td { border-bottom: 1px solid #cbd8df; vertical-align: top; padding: 7pt; }
+tr:nth-child(even) td { background: #f1f5f7; }
+li { margin: 3pt 0; }
+ul { padding-left: 18pt; margin: 5pt 0 8pt; }
+.foot { border-top: 1px solid #cbd8df; color: #567086; font-size: 9pt; margin-top: 15pt; padding-top: 6pt; }
+a { color: #087c80; }
+</style>
+</head>
+<body>
+<section class="page">
+<div class="kicker">AERIS / Project proposal</div>
+<h1>Engine RUL Prediction, Risk &amp; Maintenance Analytics</h1>
+<p class="lead">A research prototype for turbofan predictive maintenance</p>
+<div class="rule"></div>
+<h2>Project summary</h2>
+<p>AERIS proposes a web application that estimates the remaining useful life (RUL) of turbofan engines from sensor histories. The prototype uses NASA C-MAPSS FD001 simulated data to train a regression model and presents predictions through a fleet dashboard.</p>
+<h2>Problem statement</h2>
+<p>Engine sensor histories contain patterns that may help estimate how many operating cycles remain before simulated failure. Reviewing those histories individually makes it difficult to compare engines or explore maintenance planning assumptions consistently.</p>
+<h2>Objectives</h2>
+<ul>
+<li>Build a reproducible preprocessing and feature engineering workflow grouped by engine.</li>
+<li>Train and evaluate a model that predicts RUL in operating cycles.</li>
+<li>Display fleet priorities, engine histories and model evaluation results in a web dashboard.</li>
+<li>Support sensor-file uploads and compare illustrative maintenance cost scenarios.</li>
+</ul>
+<div class="note"><b>Scope.</b> The prototype supports research and planning demonstrations. It provides point estimates and configurable planning bands. It does not certify maintenance decisions or estimate calibrated failure probabilities.</div>
+<div class="foot">AERIS • Project proposal • 1</div>
+</section>
+<section class="page">
+<div class="kicker">AERIS / Methodology</div>
+<h2>Data and preparation</h2>
+<p>FD001 contains 100 training and 100 test engine histories under one operating condition and one fault mode. Each observation includes an engine ID, cycle, three operating settings and 21 sensor readings. Training RUL is the final cycle minus the current cycle.</p>
+<p>Split the training histories by engine into 80 training and 20 validation engines. Fit scaling and select features using training data. Construct causal rolling means and differences from early-life sensor baselines using observations available at prediction time.</p>
+<h2>Model development</h2>
+<p>Compare linear regression, Ridge, Random Forest and XGBoost using five-fold GroupKFold by engine. Compare target caps and feature sets, then fit the selected XGBoost regressor with 33 features and a 125-cycle cap.</p>
+<table>
+<tr><th>Component</th><th>Selected configuration</th></tr>
+<tr><td>Model</td><td>XGBoost regression</td></tr>
+<tr><td>Parameters</td><td>300 estimators, depth 4, learning rate 0.05, row and column subsampling 0.8</td></tr>
+<tr><td>Inference</td><td>Saved preprocessing metadata and model, with predictions clipped to 0-125 cycles</td></tr>
+</table>
+<h2>Application design</h2>
+<p>A FastAPI service validates uploaded CSV or TXT histories and runs the saved model. A React and TypeScript dashboard displays fleet predictions, engine histories, labeled model performance and cost scenarios. Uploaded datasets remain available temporarily in the service process.</p>
+<h2>Evaluation plan</h2>
+<p>Measure MAE, RMSE, R² and the NASA score using one final-cycle prediction per labeled test engine. Reserve 20 of the 100 official test engines for upload demonstrations and report the remaining 80 separately. Feature selection is not nested within cross-validation, which can make CV estimates optimistic.</p>
+<div class="foot">AERIS • Project proposal • 2</div>
+</section>
+<section class="page">
+<div class="kicker">AERIS / Delivery and evaluation</div>
+<h2>Proposed milestones</h2>
+<table>
+<tr><th>Stage</th><th>Deliverable</th></tr>
+<tr><td>1. Data understanding</td><td>Dataset inventory, exploratory analysis and engine-level split</td></tr>
+<tr><td>2. Preparation</td><td>Sensor selection, scaling, causal features and RUL targets</td></tr>
+<tr><td>3. Modeling</td><td>Grouped validation, model comparison and saved XGBoost artifact</td></tr>
+<tr><td>4. Application</td><td>FastAPI endpoints, React dashboard and upload workflow</td></tr>
+<tr><td>5. Review</td><td>Evaluation report, tests, documentation and project presentation</td></tr>
+</table>
+<h2>Prototype results</h2>
+<p>The current dashboard evaluates the saved model on 80 labeled test engines. The remaining 20 are reserved for upload testing.</p>
+<table>
+<tr><th>MAE</th><th>RMSE</th><th>R²</th><th>NASA score</th></tr>
+<tr><td>10.391 cycles</td><td>14.201 cycles</td><td>0.884344</td><td>252.465</td></tr>
+</table>
+<h2>Risks and limitations</h2>
+<ul>
+<li>Simulated FD001 results may not generalize to other fault modes or live fleets.</li>
+<li>Predictions are capped point estimates. Longer remaining lives can be underestimated.</li>
+<li>Cost comparisons depend on user assumptions and do not establish realized savings.</li>
+<li>Future work includes nested feature selection, uncertainty calibration and evaluation on additional datasets.</li>
+</ul>
+<h2>References and deliverables</h2>
+<p><a href="https://data.nasa.gov/dataset/cmapss-jet-engine-simulated-data">NASA C-MAPSS simulated jet engine data</a><br>
+<a href="https://github.com/LouayElkafory/AERIS-Engine-RUL-Prediction-Risk-Maintenance-Analytics">AERIS project repository</a> contains the implementation, notebooks, evaluation audit and application guide.</p>
+<div class="foot">AERIS • Project proposal • 3</div>
+</section>
+</body>
+</html>
